@@ -58,22 +58,28 @@ module EnvUtil
   end
   module_function :strip_box_warning
 
+  # tests run concurrently in multiple ractors
+  def multiple_ractors?
+    RUBY_TESTS_WITH_RACTORS > 1
+  end
+  module_function :multiple_ractors?
+
+  # tests run in non-main ractors
+  def tests_with_ractors?
+    RUBY_TESTS_WITH_RACTORS > 0
+  end
+  module_function :tests_with_ractors?
+
+  def split_tests_across_ractors?
+    RUBY_TESTS_RACTOR_SPLIT && tests_with_ractors?
+  end
+  module_function :split_tests_across_ractors?
+
   class << self
     attr_accessor :timeout_scale
     attr_reader :original_internal_encoding, :original_external_encoding,
                 :original_verbose, :original_warning
 
-    # tests run concurrently in multiple ractors
-    def multiple_ractors?
-      RUBY_TESTS_WITH_RACTORS > 1
-    end
-    # tests run in non-main ractors
-    def tests_with_ractors?
-      RUBY_TESTS_WITH_RACTORS > 0
-    end
-    def split_tests_across_ractors?
-      RUBY_TESTS_RACTOR_SPLIT && tests_with_ractors?
-    end
 
     def capture_global_values
       @original_internal_encoding = Encoding.default_internal
@@ -119,6 +125,7 @@ module EnvUtil
     Timeout.timeout(sec, klass, *message, &blk)
   end
   module_function :timeout
+
 
   class Debugger
     @list = []
