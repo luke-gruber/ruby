@@ -160,6 +160,11 @@ GC_IMPL_FN bool rb_gc_impl_shref_marked_p(void *objspace_ptr, VALUE obj);
  * inside a global GC sweep (an unjoined Ractor's dfree disowns its objspace), so it
  * must not allocate through the GC or expect to take a barrier. */
 GC_IMPL_FN void rb_gc_impl_objspace_zombify(void *objspace_ptr);
+/* Whether terminated Ractors' objspaces hold enough pages that a global GC is due.  Asked
+ * by a retiring Ractor, whose own retire GC never goes global. */
+GC_IMPL_FN bool rb_gc_impl_zombie_gc_due_p(void *objspace_ptr);
+/* Run that global GC from a live Ractor, if it is still due. */
+GC_IMPL_FN void rb_gc_impl_zombie_gc(void *objspace_ptr);
 GC_IMPL_FN void rb_gc_impl_objspace_absorb(void *dst_ptr, void *src_ptr);
 GC_IMPL_FN void rb_gc_impl_each_object(void *objspace_ptr, void (*func)(VALUE obj, void *data), void *data);
 // Finalizers

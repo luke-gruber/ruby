@@ -1578,6 +1578,17 @@ rb_gc_impl_objspace_zombify(void *objspace_ptr)
 {
 }
 
+bool
+rb_gc_impl_zombie_gc_due_p(void *objspace_ptr)
+{
+    return false;
+}
+
+void
+rb_gc_impl_zombie_gc(void *objspace_ptr)
+{
+}
+
 void
 rb_gc_impl_objspace_absorb(void *dst_ptr, void *src_ptr)
 {

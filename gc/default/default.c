@@ -19,6 +19,7 @@
 
 #ifdef BUILDING_MODULAR_GC
 # define nlz_int64(x) (x == 0 ? 64 : (unsigned int)__builtin_clzll((unsigned long long)x))
+# define ntz_int64(x) (x == 0 ? 64 : (unsigned int)__builtin_ctzll((unsigned long long)x))
 # define rb_popcount_intptr(x) ((unsigned int)__builtin_popcountll((unsigned long long)(x)))
 # define rb_popcount32(x) ((unsigned int)__builtin_popcount((unsigned int)(x)))
 # define ntz_int32(x) ((int)((x) == 0 ? 32 : __builtin_ctz((unsigned int)(x))))
@@ -45,36 +46,54 @@
 
 #ifdef BUILDING_MODULAR_GC
 /* hrtime.h transitively includes internal/time.h -> internal/bits.h, which are
- * not available to out-of-tree modular GC builds.  We only use a monotonic
- * clock plus saturating add/sub, so provide that subset locally with the same
- * semantics as hrtime.h. */
+ * not available to out-of-tree modular GC builds.  We only use a clock plus
+ * saturating add/sub and a msec conversion, so provide that subset locally with the
+ * same semantics as hrtime.h. */
 # include <time.h>
 typedef uint64_t rb_hrtime_t;
-# define RB_HRTIME_PER_SEC ((rb_hrtime_t)1000000000)
+# define RB_HRTIME_PER_MSEC ((rb_hrtime_t)1000000)
+# define RB_HRTIME_PER_SEC  ((rb_hrtime_t)1000000000)
+# define RB_HRTIME_MAX      UINT64_MAX
 
+/* Like thread.c's rb_hrtime_now: monotonic where the platform has it, else a wall clock
+ * that may step backwards.  Callers that need a non-decreasing stamp clamp it (see
+ * page_pool_now).  Always returns a usable value, so there is no no-clock case. */
 static inline rb_hrtime_t
 rb_hrtime_now(void)
 {
-# if defined(HAVE_CLOCK_GETTIME) && defined(CLOCK_MONOTONIC)
+# ifdef HAVE_CLOCK_GETTIME
     struct timespec ts;
+#  ifdef CLOCK_MONOTONIC
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         return (rb_hrtime_t)ts.tv_sec * RB_HRTIME_PER_SEC + (rb_hrtime_t)ts.tv_nsec;
     }
+#  endif
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+        return (rb_hrtime_t)ts.tv_sec * RB_HRTIME_PER_SEC + (rb_hrtime_t)ts.tv_nsec;
+    }
 # endif
-    return 0;
+    return (rb_hrtime_t)time(NULL) * RB_HRTIME_PER_SEC;
 }
 
 static inline rb_hrtime_t
 rb_hrtime_add(rb_hrtime_t a, rb_hrtime_t b)
 {
     rb_hrtime_t c = a + b;
-    return c < a ? UINT64_MAX : c; /* saturate on overflow */
+    return c < a ? RB_HRTIME_MAX : c; /* saturate on overflow */
 }
 
 static inline rb_hrtime_t
 rb_hrtime_sub(rb_hrtime_t a, rb_hrtime_t b)
 {
     return a < b ? 0 : a - b;
+}
+
+/* Saturating, like hrtime.h's rb_hrtime_mul. */
+static inline rb_hrtime_t
+rb_msec2hrtime(unsigned long msec)
+{
+    rb_hrtime_t a = (rb_hrtime_t)msec;
+    return a > RB_HRTIME_MAX / RB_HRTIME_PER_MSEC ? RB_HRTIME_MAX : a * RB_HRTIME_PER_MSEC;
 }
 #else
 # include "hrtime.h"
@@ -512,6 +531,18 @@ struct heap_page_body {
     /* RVALUE values[]; */
 };
 
+/* Reindex of an objspace's heap_pages.sorted by body address: bit i is set iff the body
+ * at base + i * HEAP_PAGE_SIZE is in sorted, which is exactly when dereferencing that
+ * body's header is safe.  base stays PAGE_BITMAP_BASE_ALIGN aligned, which rounds a
+ * reshape's base down to a whole word of page bodies.  bits == NULL means fall back to
+ * the bsearch. */
+struct heap_page_bitmap {
+    bits_t *bits;
+    uintptr_t base;
+    size_t nbits;
+    bool off;      /* sticky once set: span too sparse to index, stay on the bsearch */
+};
+
 #define STACK_CHUNK_SIZE 500
 
 typedef struct stack_chunk {
@@ -675,6 +706,10 @@ typedef struct rb_objspace {
         unsigned int during_gc : 1;
         unsigned int during_global_gc : 1;
         unsigned int during_compacting : 1;
+        /* Compaction may have mprotected a page body PROT_NONE, so no body header in this
+         * objspace may be read.  Set on the first lock_page_body and cleared only once
+         * compaction has unprotected everything, so it over-reports, never under-reports. */
+        unsigned int page_bodies_maybe_locked : 1;
         unsigned int gc_lock_barrier : 1;
         unsigned int during_reference_updating : 1;
         unsigned int during_minor_gc : 1;
@@ -692,6 +727,9 @@ typedef struct rb_objspace {
     /* Nonzero while gc.c parks this objspace in its zombie table: the pages it adds to
      * global_objspace->zombie_total_pages.  Written under the VM lock or the barrier. */
     size_t zombie_pages;
+    /* This zombie's share of global_objspace->zombie_pages_survivors, set by the last
+     * global cycle; an absorb takes it back out. */
+    size_t zombie_survivor_pages;
 
     struct {
         rb_atomic_t finalizing;
@@ -718,6 +756,10 @@ typedef struct rb_objspace {
         size_t freed_pages;
         uintptr_t range[2];
         size_t freeable_pages;
+
+        /* Owned by this objspace alone, so is_pointer_to_heap may read it during a
+         * local GC -- the global page_index may not be. */
+        struct heap_page_bitmap page_bitmap;
 
         size_t allocatable_bytes;
 
@@ -865,6 +907,25 @@ typedef struct rb_objspace {
     void *ractor; // the Ractor running on it, NULL once a zombie; under the VM lock
 } rb_objspace_t;
 
+/* The page pool can do its madvise and munmap on a dedicated native thread (see
+ * page_pool_thread_func) rather than inside a GC.  Needs mmap and pthreads. */
+#if defined(HAVE_MMAP) && defined(HAVE_PTHREAD_H) && !defined(_WIN32) && !defined(__wasi__)
+# define USE_PAGE_POOL_THREAD 1
+#else
+# define USE_PAGE_POOL_THREAD 0
+#endif
+
+#if USE_PAGE_POOL_THREAD
+/* FAILED is terminal: a reclaimer that will not start is not fatal, the work just stays
+ * on the GC threads. */
+enum page_pool_thread_state {
+    PAGE_POOL_THREAD_STOPPED,
+    PAGE_POOL_THREAD_RUNNING,
+    PAGE_POOL_THREAD_STOPPING,
+    PAGE_POOL_THREAD_FAILED,
+};
+#endif
+
 /* The one VM-global GC structure; for now it only holds the page pool.  Page bodies are
  * carved out of large mmap arenas and reused through the pool (per-page mmap/munmap
  * would serialize on the kernel's mmap_lock).  Leaf lock: no alloc, no GC. */
@@ -872,6 +933,7 @@ typedef struct rb_global_objspace {
     struct {
         rb_nativethread_lock_t lock;
         bool can_advise;                        /* page_pool_advise_supported(), cached at init */
+        size_t free_count_total;                /* free bodies in all arenas (for GC.stat page_pool_free_pages) */
         /* List of mmap'd memory regions (arenas) for page bodies.  struct arena_descriptor
          * is defined with the rest of the pool code, since its size needs HEAP_PAGE_SIZE. */
         struct arena_descriptor *arenas;        /* every arena, newest first */
@@ -881,6 +943,51 @@ typedef struct rb_global_objspace {
         int arena_count;                        /* current mapped arenas (for GC.stat total_pages) */
         int advised_count;                      /* page bodies with MADV_* applied (for GC.stat discarded pages) */
         size_t arenas_unmapped;                 /* cumulative arenas munmapped (for GC.stat) */
+        size_t advise_calls;                    /* cumulative Step A madvise calls (for GC.stat) */
+        size_t advised_pages;                   /* cumulative bodies advised; advise_calls counts
+                                                 * the calls they coalesced into (for GC.stat) */
+        size_t reuse_calls;                     /* cumulative advised bodies re-acquired; one
+                                                 * MADV_FREE_REUSE each on Darwin (for GC.stat) */
+        size_t acquired_in_window;              /* bodies handed out since rate_window_start */
+        rb_hrtime_t rate_window_start;          /* start of the current acquire-rate window */
+        size_t warm_floor;                      /* free bodies page_pool_reclaim keeps warm;
+                                                 * last value page_pool_warm_floor computed */
+        size_t warm_peak;                       /* warm_floor decays from this value ... */
+        rb_hrtime_t warm_peak_time;             /* ... set at this time */
+        /* rb_hrtime_now() is not guaranteed monotonic (thread.c falls back to the wall
+         * clock), so every pool timestamp comes from page_pool_now, which clamps against
+         * this.  Written under the lock. */
+        rb_hrtime_t clock_last;
+        /* Read without the lock by page_pool_reclaim_due, so accessed atomically. */
+        rbimpl_atomic_uint64_t last_reclaim;    /* when page_pool_reclaim last ran */
+        rbimpl_atomic_uint64_t next_due;        /* earliest time anything may become reclaimable */
+#if USE_PAGE_POOL_THREAD
+        /* The reclamation thread, and the state a releasing thread uses to wake it.
+         * Guarded by wake_lock rather than by lock, so a release can wake the reclaimer
+         * without waiting behind a whole reclaim pass.  wake_lock is a leaf: never take
+         * lock while holding it. */
+        rb_nativethread_lock_t wake_lock;
+        rb_nativethread_cond_t wake_cond;
+        /* wake_cond is initialized by the first thread start, not with the rest of the
+         * pool: global_objspace_init runs before Init_native_thread sets CLOCK_MONOTONIC
+         * on the condattr, and a REALTIME condvar would read every rb_hrtime_now()
+         * deadline as long past, turning the timed wait into a spin. */
+        bool wake_cond_initialized;
+        rb_nativethread_id_t thread_id;
+        enum page_pool_thread_state thread_state;
+        /* The deadline the reclaimer is guaranteed to wake at, published for notifiers to
+         * read without wake_lock: 0 while it is awake, RB_HRTIME_MAX when it will not wake
+         * on its own (indefinite sleep, or no thread). */
+        rbimpl_atomic_uint64_t thread_armed_until;
+        /* Set when before_fork joined a running reclaimer, so after_fork knows to bring
+         * it back in both processes. */
+        bool thread_stopped_for_fork;
+#endif
+        /* Cumulative wakeups actually delivered to the reclaimer, written under
+         * wake_lock (for GC.stat; stays 0 without the thread).  Releases the wake slack
+         * absorbed are not counted, so this is the signalling the pool could not avoid
+         * rather than the number of times page_pool_thread_notify was called. */
+        size_t thread_notifications;
     } page_pool;
 
     /* Pages held by zombie objspaces (sum of their zombie_pages), and what was left of
@@ -888,6 +995,12 @@ typedef struct rb_global_objspace {
      * lock or the barrier; readers (gc_need_global_p) may be racy. */
     size_t zombie_total_pages;
     size_t zombie_pages_survivors;
+
+    /* The last global cycle ran with only one Ractor alive and nothing has been absorbed
+     * since, so it saw everything a sole Ractor's next global cycle would: the zombies it
+     * left are referenced and the process is as single as it gets.  Until then, the sole
+     * Ractor's next GC is promoted (see gc_need_global_p).  Racy reads are fine. */
+    bool sole_ractor_settled;
 
     /* An objspace merge (objspace_absorb) is running: suppress the cross-objspace
      * verifier while the graph is in flux.  Written by the absorbing thread, read by
@@ -969,10 +1082,15 @@ static void objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src);
 static struct heap_page_body *page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out);
 static void page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena);
 #ifdef HAVE_MMAP
-static void page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *arena);
+static rb_hrtime_t page_pool_now(rb_global_objspace_t *g);
+static void page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *arena,
+                                     rb_hrtime_t now);
 #endif
-static void page_pool_reclaim(rb_global_objspace_t *g);
+static void page_pool_reclaim(rb_global_objspace_t *g, size_t budget);
 static bool page_pool_advise_supported(void);
+#if USE_PAGE_POOL_THREAD
+static void page_pool_thread_notify(rb_global_objspace_t *g);
+#endif
 
 #if RGENGC_CHECK_MODE && !defined(_WIN32) && !defined(__wasi__) && defined(HAVE_PTHREAD_H)
 # define PAGE_POOL_LOCK_ERRORCHECK 1
@@ -998,6 +1116,7 @@ global_objspace_init(void)
     if (global_objspace == NULL) {
         rb_global_objspace_t *g = &rb_global_objspace_instance;
         page_pool_lock_initialize(&g->page_pool.lock);
+        g->page_pool.free_count_total = 0;
         g->page_pool.arenas = NULL;
         g->page_pool.arena_cursor = NULL;
         g->page_pool.arena_end = NULL;
@@ -1010,6 +1129,25 @@ global_objspace_init(void)
         g->tdata_unsafe_free_cache_len = 0;
         g->page_pool.arenas_unmapped = 0;
         g->page_pool.can_advise = page_pool_advise_supported();
+        g->page_pool.advise_calls = 0;
+        g->page_pool.advised_pages = 0;
+        g->page_pool.reuse_calls = 0;
+        g->page_pool.acquired_in_window = 0;
+        g->page_pool.rate_window_start = rb_hrtime_now();
+        g->page_pool.clock_last = g->page_pool.rate_window_start;
+        g->page_pool.warm_floor = 0;
+        g->page_pool.warm_peak = 0;
+        g->page_pool.warm_peak_time = g->page_pool.rate_window_start;
+        ATOMIC_U64_SET_RELAXED(g->page_pool.last_reclaim, g->page_pool.rate_window_start);
+        ATOMIC_U64_SET_RELAXED(g->page_pool.next_due, RB_HRTIME_MAX);
+        g->page_pool.thread_notifications = 0;
+#if USE_PAGE_POOL_THREAD
+        page_pool_lock_initialize(&g->page_pool.wake_lock);
+        g->page_pool.wake_cond_initialized = false;
+        g->page_pool.thread_state = PAGE_POOL_THREAD_STOPPED;
+        ATOMIC_U64_SET_RELAXED(g->page_pool.thread_armed_until, RB_HRTIME_MAX);
+        g->page_pool.thread_stopped_for_fork = false;
+#endif
         global_objspace = g;
     }
 }
@@ -2521,10 +2659,156 @@ global_page_index_remove(const struct heap_page *page)
     rb_native_mutex_unlock(&g->page_pool.lock);
 }
 
+/* Keeping base aligned to a whole bits_t worth of page bodies is what lets
+ * page_bitmap_ensure grow downward with a word-granular copy instead of a bit shift. */
+#define PAGE_BITMAP_BASE_ALIGN  ((uintptr_t)BITS_BITLENGTH * HEAP_PAGE_SIZE)
+#define PAGE_BITMAP_WORDS(nbits) CEILDIV(nbits, BITS_BITLENGTH)
+#define PAGE_BITMAP_INDEX(bm, body) (size_t)(((body) - (bm)->base) >> HEAP_PAGE_ALIGN_LOG)
+#define PAGE_BITMAP_WORD(bm, i) ((bm)->bits[(i) / BITS_BITLENGTH])
+#define PAGE_BITMAP_BIT(i)      ((bits_t)1 << ((i) & (BITS_BITLENGTH - 1)))
+
+/* The bitmap is sized by address span but pays for itself per page, so cap it at the
+ * size of the sorted array it accelerates (8 bytes per page) past a floor that keeps
+ * small heaps indexed.  Only a span far sparser than our own arenas produce can trip it.
+ * The cap tracks pages currently in sorted, not pages ever allocated: page_pool churn
+ * re-counts a reused body on every acquire, so a cumulative count would ratchet the cap
+ * open until it stopped bounding anything. */
+#define PAGE_BITMAP_BITS_PER_PAGE 64
+#define PAGE_BITMAP_MIN_PAGES     64
+#define PAGE_BITMAP_MIN_BITS      (PAGE_BITMAP_MIN_PAGES * PAGE_BITMAP_BITS_PER_PAGE)
+
+static void
+page_bitmap_free(struct heap_page_bitmap *bm)
+{
+    free(bm->bits);
+    bm->bits = NULL;
+    bm->base = 0;
+    bm->nbits = 0;
+}
+
+/* Widen the bitmap to cover body, or give up on indexing this objspace for good.  Giving
+ * up stays sticky: a span sparse enough to blow the cap is unlikely to become dense
+ * again, and the bsearch it falls back to is a correct answer, only a slower one. */
+static bool
+page_bitmap_ensure(rb_objspace_t *objspace, uintptr_t body, size_t incoming_pages)
+{
+    struct heap_page_bitmap *bm = &objspace->heap_pages.page_bitmap;
+
+    if (bm->off) return false;
+    if (bm->bits != NULL && body >= bm->base && PAGE_BITMAP_INDEX(bm, body) < bm->nbits) {
+        return true;
+    }
+
+    /* Measure the span by where pages actually are, never by how far the current bitmap
+     * reaches: the first allocation rounds up to PAGE_BITMAP_MIN_BITS, which is also what
+     * the cap floors at, so treating old_base + old_nbits pages as occupied leaves no
+     * slack at all -- the first arena mapped below base then exceeds the cap and turns
+     * indexing off for good.  sorted is ordered by body, so its ends bracket every page. */
+    size_t nsorted = rb_darray_size(objspace->heap_pages.sorted);
+    uintptr_t lo = body;
+    uintptr_t hi = body + HEAP_PAGE_SIZE;
+    if (nsorted > 0) {
+        uintptr_t first = (uintptr_t)rb_darray_get(objspace->heap_pages.sorted, 0)->body;
+        uintptr_t last = (uintptr_t)rb_darray_get(objspace->heap_pages.sorted, nsorted - 1)->body;
+        if (first < lo) lo = first;
+        if (last + HEAP_PAGE_SIZE > hi) hi = last + HEAP_PAGE_SIZE;
+    }
+
+    size_t old_nbits = bm->nbits;
+    uintptr_t new_base = lo & ~(PAGE_BITMAP_BASE_ALIGN - 1);
+
+    size_t need = (size_t)((hi - new_base) >> HEAP_PAGE_ALIGN_LOG);
+    size_t cap = nsorted + incoming_pages;
+    if (cap < PAGE_BITMAP_MIN_PAGES) cap = PAGE_BITMAP_MIN_PAGES;
+    cap *= PAGE_BITMAP_BITS_PER_PAGE;
+
+    if (need > cap) {
+        /* Silent and sticky, so say so: every lookup from here on is a bsearch. */
+        gc_report(1, objspace, "page_bitmap_ensure: indexing off, span %"PRIuSIZE" pages over "
+                  "%"PRIuSIZE" sorted pages (%#"PRIxVALUE"..%#"PRIxVALUE")\n",
+                  need, nsorted, (VALUE)new_base, (VALUE)hi);
+        page_bitmap_free(bm);
+        bm->off = true;
+        return false;
+    }
+
+    size_t new_nbits = old_nbits > PAGE_BITMAP_MIN_BITS ? old_nbits : PAGE_BITMAP_MIN_BITS;
+    while (new_nbits < need) new_nbits *= 2;
+    if (new_nbits > cap) new_nbits = need;
+
+    /* Centre the occupied span in the map.  Linux places each new arena below the last
+     * and macOS above, and slack that all sits above base means growth in the other
+     * direction leaves the map almost at once and reshapes per arena.  Moving base down
+     * by whole PAGE_BITMAP_BASE_ALIGN units keeps it aligned, and moving it by at most
+     * half the slack keeps hi inside the map. */
+    size_t slack_units = (new_nbits - need) / BITS_BITLENGTH / 2;
+    uintptr_t below = (uintptr_t)slack_units * PAGE_BITMAP_BASE_ALIGN;
+    if (new_base >= below) new_base -= below;
+    GC_ASSERT(new_base + (uintptr_t)new_nbits * HEAP_PAGE_SIZE >= hi);
+
+    bits_t *new_bits = calloc(PAGE_BITMAP_WORDS(new_nbits), sizeof(bits_t));
+    if (new_bits == NULL) {
+        /* Not fatal: the bsearch is still a correct answer. */
+        page_bitmap_free(bm);
+        bm->off = true;
+        return false;
+    }
+
+    free(bm->bits);
+    bm->bits = new_bits;
+    bm->base = new_base;
+    bm->nbits = new_nbits;
+
+    /* Repopulate from sorted instead of shifting the old bits over: a reshape can move
+     * base either way and can land on a map narrower than the last one, and rebuilding
+     * from the array this is an index of makes all of those the same case.  The caller
+     * sets body's own bit, so a call site that has not inserted into sorted yet still
+     * ends up consistent. */
+    for (size_t i = 0; i < nsorted; i++) {
+        struct heap_page *page = rb_darray_get(objspace->heap_pages.sorted, i);
+        size_t bit = PAGE_BITMAP_INDEX(bm, (uintptr_t)page->body);
+        GC_ASSERT(bit < bm->nbits);
+        PAGE_BITMAP_WORD(bm, bit) |= PAGE_BITMAP_BIT(bit);
+    }
+
+    return true;
+}
+
+static void
+page_bitmap_set(rb_objspace_t *objspace, const struct heap_page *page, size_t incoming_pages)
+{
+    if (!HEAP_PAGE_ALLOC_USE_MMAP) return;
+
+    uintptr_t body = (uintptr_t)page->body;
+    GC_ASSERT((body & HEAP_PAGE_ALIGN_MASK) == 0);
+    if (!page_bitmap_ensure(objspace, body, incoming_pages)) return;
+
+    struct heap_page_bitmap *bm = &objspace->heap_pages.page_bitmap;
+    size_t i = PAGE_BITMAP_INDEX(bm, body);
+    GC_ASSERT(i < bm->nbits);
+    PAGE_BITMAP_WORD(bm, i) |= PAGE_BITMAP_BIT(i);
+}
+
+/* Must run before the body is freed or returned to the pool: a set bit is what licenses
+ * dereferencing that body's header, so one left behind turns a slow answer into a wrong one. */
+static void
+page_bitmap_clear(rb_objspace_t *objspace, const struct heap_page *page)
+{
+    struct heap_page_bitmap *bm = &objspace->heap_pages.page_bitmap;
+    if (bm->bits == NULL) return;
+
+    uintptr_t body = (uintptr_t)page->body;
+    if (body < bm->base) return;
+    size_t i = PAGE_BITMAP_INDEX(bm, body);
+    if (i >= bm->nbits) return;
+    PAGE_BITMAP_WORD(bm, i) &= ~PAGE_BITMAP_BIT(i);
+}
+
 static void
 heap_page_free(rb_objspace_t *objspace, struct heap_page *page)
 {
     global_page_index_remove(page);
+    page_bitmap_clear(objspace, page);
     objspace->heap_pages.freed_pages++;
     heap_page_body_free(page->body, page->arena);
     free(page);
@@ -2536,15 +2820,29 @@ heap_pages_free_batch(rb_objspace_t *objspace, struct heap_page *pages)
     rb_global_objspace_t *g = global_objspace;
 
     rb_native_mutex_lock(&g->page_pool.lock);
+#ifdef HAVE_MMAP
+    /* One stamp for the whole batch; only read the clock if the pool is actually in use. */
+    rb_hrtime_t now = HEAP_PAGE_ALLOC_USE_MMAP ? page_pool_now(g) : 0;
+#endif
+    bool released_to_pool = false;
     for (struct heap_page *page = pages; page != NULL; page = page->free_next) {
         global_page_index_remove_locked(page);
+        page_bitmap_clear(objspace, page);
         if (HEAP_PAGE_ALLOC_USE_MMAP) {
 #ifdef HAVE_MMAP
-            page_pool_release_locked(page->body, page->arena);
+            page_pool_release_locked(page->body, page->arena, now);
+            released_to_pool = true;
 #endif
         }
     }
     rb_native_mutex_unlock(&g->page_pool.lock);
+
+#if USE_PAGE_POOL_THREAD
+    /* One wakeup for the batch, not one per page. */
+    if (released_to_pool) page_pool_thread_notify(g);
+#else
+    (void)released_to_pool;
+#endif
 
     if (!HEAP_PAGE_ALLOC_USE_MMAP) {
         /* gc_aligned_free does not need the pool lock. */
@@ -2668,6 +2966,14 @@ struct arena_descriptor {
     uint32_t free_mask;
     uint32_t advised_mask;
     uint32_t zeroed_mask;
+    bool has_warm;                /* a body fell inside the warm floor this reclaim */
+    /* Bound the free_since of every free body.  newest_free_since is the latest release
+     * here (exact whenever every body is free); oldest_free_since is a lower bound, set
+     * when the arena goes from no free body to one and tightened by page_pool_reclaim.
+     * Only valid while free_mask != 0. */
+    rb_hrtime_t newest_free_since;
+    rb_hrtime_t oldest_free_since;
+    rb_hrtime_t free_since[PAGE_POOL_ARENA_BODIES]; /* page_pool_now at release; under page_pool.lock */
 };
 STATIC_ASSERT(page_pool_bodies_fit_mask, PAGE_POOL_ARENA_BODIES <= 32);
 
@@ -2706,51 +3012,198 @@ page_pool_body_at(const struct arena_descriptor *arena, int i)
 }
 #endif
 
-#ifdef HAVE_MMAP
-/* mmap a new arena to carve from.  Called with the pool lock held, at which point the
- * previous arena is always fully carved. */
-static bool
-page_pool_add_arena(rb_global_objspace_t *g)
+
+/* page_pool_reclaim advises a free body once it has been idle this long, and munmaps an
+ * arena once all its bodies have been free this long.  Both are overridable at runtime
+ * (RUBY_GC_PAGE_POOL_*_IDLE_MSEC) so tests can drive Step A and Step B without waiting
+ * out the defaults. */
+#define PAGE_POOL_MSEC2HRTIME(msec) ((rb_hrtime_t)(msec) * RB_HRTIME_PER_MSEC)
+
+#ifndef PAGE_POOL_ADVISE_IDLE_MSEC
+# define PAGE_POOL_ADVISE_IDLE_MSEC 1000
+#endif
+#ifndef PAGE_POOL_UNMAP_IDLE_MSEC
+# define PAGE_POOL_UNMAP_IDLE_MSEC 5000
+#endif
+STATIC_ASSERT(page_pool_unmap_after_advise,
+              PAGE_POOL_UNMAP_IDLE_MSEC >= PAGE_POOL_ADVISE_IDLE_MSEC);
+static rb_hrtime_t page_pool_advise_idle = PAGE_POOL_MSEC2HRTIME(PAGE_POOL_ADVISE_IDLE_MSEC);
+static rb_hrtime_t page_pool_unmap_idle = PAGE_POOL_MSEC2HRTIME(PAGE_POOL_UNMAP_IDLE_MSEC);
+
+/* Advising a body returns it to the OS immediately (MADV_DONTNEED), so the drop in RSS
+ * happens when page_pool_reclaim runs rather than whenever the kernel next needs the
+ * memory.  The cost is that reacquiring it zero-faults.  RUBY_GC_LAZY_PAGE_PURGE=1 asks
+ * for MADV_FREE instead, which leaves the pages resident and reclaimable, so a body that
+ * is reacquired before the kernel takes it comes back without faulting. */
+#ifndef PAGE_POOL_LAZY_PURGE_DEFAULT
+# define PAGE_POOL_LAZY_PURGE_DEFAULT 0
+#endif
+static bool page_pool_lazy_purge = PAGE_POOL_LAZY_PURGE_DEFAULT;
+
+static inline void
+page_pool_advise(void *addr, size_t len, bool *zeroed_out)
 {
-    GC_ASSERT(HEAP_PAGE_ALIGN % sysconf(_SC_PAGE_SIZE) == 0);
-
-    size_t mmap_size = PAGE_POOL_ARENA_SIZE + HEAP_PAGE_ALIGN;
-    char *ptr = mmap(NULL, mmap_size,
-                     PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (ptr == MAP_FAILED) {
-        return false;
+    if (page_pool_lazy_purge) {
+        rb_vm_map_reusable_lazy(addr, len, 0, zeroed_out);
     }
+    else {
+        rb_vm_map_reusable_immediate(addr, len, 0, zeroed_out);
+    }
+}
 
+/* The warm floor halves every page_pool_floor_half_life without demand.  The acquire rate
+ * it is sized from is sampled in page_pool_acquire, so these bound a window of allocation
+ * traffic.  Below PAGE_POOL_RATE_MIN_WINDOW the window keeps accumulating, so a tight
+ * allocation loop cannot roll it every few microseconds and read as an enormous rate.  A
+ * window longer than PAGE_POOL_RATE_MAX_WINDOW is measured as that long: a burst confined
+ * to the tail of a long quiet window would otherwise be averaged away to nothing.
+ * Clamping over-estimates demand instead, which errs toward keeping bodies resident. */
+#ifndef PAGE_POOL_RATE_MIN_WINDOW_MSEC
+# define PAGE_POOL_RATE_MIN_WINDOW_MSEC 100
+#endif
+#ifndef PAGE_POOL_RATE_MAX_WINDOW_MSEC
+# define PAGE_POOL_RATE_MAX_WINDOW_MSEC 4000
+#endif
+#define PAGE_POOL_RATE_MIN_WINDOW PAGE_POOL_MSEC2HRTIME(PAGE_POOL_RATE_MIN_WINDOW_MSEC)
+#define PAGE_POOL_RATE_MAX_WINDOW PAGE_POOL_MSEC2HRTIME(PAGE_POOL_RATE_MAX_WINDOW_MSEC)
+
+/* Half the advise wait: the floor has to forget demand faster than a body becomes
+ * reclaimable, or it, rather than page_pool_advise_idle, is what decides when memory
+ * comes back. */
+#ifndef PAGE_POOL_FLOOR_HALF_LIFE_MSEC
+# define PAGE_POOL_FLOOR_HALF_LIFE_MSEC 500
+#endif
+STATIC_ASSERT(page_pool_rate_window_ordered,
+              PAGE_POOL_RATE_MAX_WINDOW_MSEC > PAGE_POOL_RATE_MIN_WINDOW_MSEC);
+static rb_hrtime_t page_pool_floor_half_life =
+    PAGE_POOL_MSEC2HRTIME(PAGE_POOL_FLOOR_HALF_LIFE_MSEC);
+
+/* A minor GC runs page_pool_reclaim only when something may have become reclaimable and
+ * no reclaim has run for this long. */
+#ifndef PAGE_POOL_MINOR_RECLAIM_INTERVAL_MSEC
+# define PAGE_POOL_MINOR_RECLAIM_INTERVAL_MSEC 1000
+#endif
+#define PAGE_POOL_MINOR_RECLAIM_INTERVAL \
+    PAGE_POOL_MSEC2HRTIME(PAGE_POOL_MINOR_RECLAIM_INTERVAL_MSEC)
+
+/* Cap on the madvise + munmap calls one page_pool_reclaim may issue.  A minor GC takes
+ * PAGE_POOL_MINOR_RECLAIM_BUDGET so a large pool cannot turn a minor pause into a burst
+ * of syscalls; majors, global GCs and absorb are unbounded and drain the rest.  A pass
+ * that runs out leaves next_due at now, so the work resumes at the next opportunity. */
+#define PAGE_POOL_RECLAIM_UNLIMITED SIZE_MAX
+#ifndef PAGE_POOL_MINOR_RECLAIM_BUDGET
+# define PAGE_POOL_MINOR_RECLAIM_BUDGET 32
+#endif
+
+/* mmap has no portable way to ask for an aligned mapping, so the dependable method is
+ * to over-map by the alignment and trim the excess -- one mmap plus one or two munmaps,
+ * every time.  With OPTIMISTIC_ARENA_ALIGN, page_pool_map_arena first asks for exactly
+ * one arena, and keeps that mapping when it comes back aligned, falling back to the
+ * trim otherwise (the same approach as jemalloc's pages_map).  Set to 0 to always
+ * trim. */
+#ifndef OPTIMISTIC_ARENA_ALIGN
+# define OPTIMISTIC_ARENA_ALIGN 1
+#endif
+
+#ifdef HAVE_MMAP
+static void
+page_pool_name_arena(char *ptr, size_t size)
+{
     // If we are building `default.c` as part of the ruby executable, we
     // may just call `ruby_annotate_mmap`.  But if we are building
     // `default.c` as a shared library, we will not have access to private
     // symbols, and we have to either call prctl directly or make our own
     // wrapper.
 #if defined(HAVE_SYS_PRCTL_H) && defined(PR_SET_VMA) && defined(PR_SET_VMA_ANON_NAME)
-    prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, ptr, mmap_size, "Ruby:GC:default:page_pool_arena");
+    prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, ptr, size, "Ruby:GC:default:page_pool_arena");
     errno = 0;
+#else
+    (void)ptr;
+    (void)size;
+#endif
+}
+
+/* Map PAGE_POOL_ARENA_SIZE of HEAP_PAGE_ALIGN aligned address space, or NULL.
+ *
+ * The optimistic path hints at the end of the newest arena, which both raises the hit
+ * rate and tends to place arenas contiguously.  It nearly always lands aligned: the
+ * kernel continues where the last arena ended, and the arena size is a whole multiple
+ * of HEAP_PAGE_ALIGN, so an aligned run stays aligned -- and a miss falls back to the
+ * trim, which leaves the next hint aligned again.  The hint is advisory (no MAP_FIXED,
+ * which would unmap whatever already lives there), so the result still has to be
+ * checked for alignment. */
+static char *
+page_pool_map_arena(rb_global_objspace_t *g)
+{
+    const int prot = PROT_READ | PROT_WRITE;
+    const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+
+    GC_ASSERT(HEAP_PAGE_ALIGN % sysconf(_SC_PAGE_SIZE) == 0);
+
+#if OPTIMISTIC_ARENA_ALIGN
+    /* arenas is newest first, so its head ends where the next one wants to start. */
+    char *hint = g->page_pool.arenas == NULL ? NULL :
+        g->page_pool.arenas->start + g->page_pool.arenas->size;
+    char *exact = mmap(hint, PAGE_POOL_ARENA_SIZE, prot, flags, -1, 0);
+    if (exact != MAP_FAILED) {
+        if (((uintptr_t)exact & (HEAP_PAGE_ALIGN - 1)) == 0) {
+            page_pool_name_arena(exact, PAGE_POOL_ARENA_SIZE);
+            return exact;
+        }
+        if (munmap(exact, PAGE_POOL_ARENA_SIZE)) {
+            rb_bug("page_pool_map_arena: munmap failed for unaligned mapping");
+        }
+    }
 #endif
 
-    /* Trim the unaligned head and tail so the usable area is HEAP_PAGE_ALIGN aligned. */
-    char *aligned = ptr + HEAP_PAGE_ALIGN;
-    aligned -= ((uintptr_t)aligned & (HEAP_PAGE_ALIGN - 1));
-    GC_ASSERT(aligned > ptr);
-    GC_ASSERT(aligned <= ptr + HEAP_PAGE_ALIGN);
+    /* Over-map and trim.  The slack is one alignment less one OS page, not a whole
+     * alignment: mmap already returns an OS page aligned address, so that is the most
+     * the head can ever be out by, and the rest would be address space the trim hands
+     * straight back. */
+    long os_page_size = sysconf(_SC_PAGE_SIZE);
+    size_t slack = os_page_size > 0 && (size_t)os_page_size <= HEAP_PAGE_ALIGN
+        ? HEAP_PAGE_ALIGN - (size_t)os_page_size : HEAP_PAGE_ALIGN;
+    size_t mmap_size = PAGE_POOL_ARENA_SIZE + slack;
+
+    char *ptr = mmap(NULL, mmap_size, prot, flags, -1, 0);
+    if (ptr == MAP_FAILED) {
+        return NULL;
+    }
+    page_pool_name_arena(ptr, mmap_size);
+
+    char *aligned = ptr + ((HEAP_PAGE_ALIGN - ((uintptr_t)ptr & (HEAP_PAGE_ALIGN - 1)))
+                           & (HEAP_PAGE_ALIGN - 1));
+    GC_ASSERT(aligned >= ptr);
+    GC_ASSERT(aligned + PAGE_POOL_ARENA_SIZE <= ptr + mmap_size);
 
     size_t start_out_of_range_size = aligned - ptr;
     GC_ASSERT(start_out_of_range_size % sysconf(_SC_PAGE_SIZE) == 0);
+    GC_ASSERT(start_out_of_range_size <= slack);
     if (start_out_of_range_size > 0) {
         if (munmap(ptr, start_out_of_range_size)) {
-            rb_bug("page_pool_add_arena: munmap failed for start");
+            rb_bug("page_pool_map_arena: munmap failed for start");
         }
     }
 
-    size_t end_out_of_range_size = HEAP_PAGE_ALIGN - start_out_of_range_size;
+    size_t end_out_of_range_size = slack - start_out_of_range_size;
     GC_ASSERT(end_out_of_range_size % sysconf(_SC_PAGE_SIZE) == 0);
     if (end_out_of_range_size > 0) {
         if (munmap(aligned + PAGE_POOL_ARENA_SIZE, end_out_of_range_size)) {
-            rb_bug("page_pool_add_arena: munmap failed for end");
+            rb_bug("page_pool_map_arena: munmap failed for end");
         }
+    }
+
+    return aligned;
+}
+
+/* mmap a new arena to carve from.  Called with the pool lock held, at which point the
+ * previous arena is always fully carved. */
+static bool
+page_pool_add_arena(rb_global_objspace_t *g)
+{
+    char *aligned = page_pool_map_arena(g);
+    if (aligned == NULL) {
+        return false;
     }
 
     struct arena_descriptor *arena = calloc1(sizeof(struct arena_descriptor));
@@ -2764,6 +3217,10 @@ page_pool_add_arena(rb_global_objspace_t *g)
     arena->size = PAGE_POOL_ARENA_SIZE;
     arena->free_mask = 0;
     arena->advised_mask = 0;
+    arena->zeroed_mask = 0;
+    arena->has_warm = false;
+    arena->newest_free_since = 0;
+    arena->oldest_free_since = 0;
     arena->next = g->page_pool.arenas;
     g->page_pool.arenas = arena;
     g->page_pool.arena_count++;
@@ -2773,6 +3230,97 @@ page_pool_add_arena(rb_global_objspace_t *g)
     g->page_pool.arena_end = aligned + PAGE_POOL_ARENA_SIZE;
 
     return true;
+}
+#endif
+
+#ifdef HAVE_MMAP
+/* The pool's clock.  rb_hrtime_now() is monotonic only when the platform has
+ * CLOCK_MONOTONIC; otherwise thread.c falls back to the wall clock, which NTP can step
+ * backwards.  Clamping here buys every timestamp in the pool a single non-decreasing
+ * source, so idle windows can't silently stretch and the newest_free_since ordering
+ * below holds by construction. */
+static rb_hrtime_t
+page_pool_now(rb_global_objspace_t *g)
+{
+    ASSERT_PAGE_POOL_LOCKED(g);
+
+    rb_hrtime_t now = rb_hrtime_now();
+    if (now < g->page_pool.clock_last) {
+        now = g->page_pool.clock_last;
+    }
+    g->page_pool.clock_last = now;
+    return now;
+}
+
+/* 2^(-i/16) in 16.16 fixed point, for i = 0..16. */
+static const uint32_t page_pool_exp2_neg_sixteenths[17] = {
+    65536, 62757, 60097, 57549, 55109, 52773, 50535, 48393, 46341,
+    44376, 42495, 40693, 38968, 37316, 35734, 34219, 32768,
+};
+
+/* value * 2^(-elapsed / page_pool_floor_half_life), in integer math: whole half-lives
+ * by shifting, the remainder by interpolating page_pool_exp2_neg_sixteenths. */
+static size_t
+page_pool_decay(size_t value, rb_hrtime_t elapsed)
+{
+    const rb_hrtime_t h = page_pool_floor_half_life;
+    rb_hrtime_t halvings = elapsed / h;
+    if (halvings >= sizeof(size_t) * CHAR_BIT) return 0;
+    value >>= halvings;
+
+    uint64_t x = (uint64_t)(elapsed % h) * 16;
+    unsigned int i = (unsigned int)(x / h);
+    uint64_t t = (x % h) * 65536 / h;
+    uint64_t lo = page_pool_exp2_neg_sixteenths[i], hi = page_pool_exp2_neg_sixteenths[i + 1];
+    uint64_t mult = lo - (((lo - hi) * t) >> 16);
+    return (size_t)(((uint64_t)value * mult) >> 16);
+}
+
+/* Roll the acquire-rate window and record a new peak.  Called from page_pool_acquire, so
+ * the measurement sits where the demand is generated: reclaim may now run on its own
+ * thread, paced by idle deadlines, which says nothing about how fast the heaps are
+ * consuming bodies.  Peak demand is stored rather than the floor itself; the floor is
+ * that peak decayed, computed when it is read. */
+static void
+page_pool_sample_demand(rb_global_objspace_t *g, rb_hrtime_t now)
+{
+    ASSERT_PAGE_POOL_LOCKED(g);
+
+    rb_hrtime_t dt = rb_hrtime_sub(now, g->page_pool.rate_window_start);
+    if (dt < PAGE_POOL_RATE_MIN_WINDOW) return;
+    if (dt > PAGE_POOL_RATE_MAX_WINDOW) dt = PAGE_POOL_RATE_MAX_WINDOW;
+
+    size_t acquired = g->page_pool.acquired_in_window;
+    uint64_t scaled = (uint64_t)acquired > UINT64_MAX / page_pool_advise_idle
+        ? UINT64_MAX : (uint64_t)acquired * page_pool_advise_idle;
+    size_t demand = (size_t)(scaled / dt);
+
+    size_t decayed = page_pool_decay(g->page_pool.warm_peak,
+                                     rb_hrtime_sub(now, g->page_pool.warm_peak_time));
+    if (demand >= decayed) {
+        g->page_pool.warm_peak = demand;
+        g->page_pool.warm_peak_time = now;
+        decayed = demand;
+    }
+    g->page_pool.warm_floor = decayed;
+    g->page_pool.acquired_in_window = 0;
+    g->page_pool.rate_window_start = now;
+}
+
+/* The floor as of now: the bodies the recent acquire rate would consume in one
+ * page_pool_advise_idle, so a workload that keeps refilling its heaps keeps that many
+ * resident.  It rises to new demand the moment page_pool_sample_demand sees it and halves
+ * every page_pool_floor_half_life without it; the decay is computed from the time since
+ * the peak rather than compounded per call, so reading it more or less often does not
+ * change it. */
+static size_t
+page_pool_warm_floor(rb_global_objspace_t *g, rb_hrtime_t now)
+{
+    ASSERT_PAGE_POOL_LOCKED(g);
+
+    g->page_pool.warm_floor = page_pool_decay(g->page_pool.warm_peak,
+                                              rb_hrtime_sub(now, g->page_pool.warm_peak_time));
+    return g->page_pool.warm_floor;
 }
 #endif
 
@@ -2805,10 +3353,13 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
             *zeroed_out = (a->zeroed_mask & bit) != 0;
             a->free_mask &= ~bit;
             a->zeroed_mask &= ~bit;
+            GC_ASSERT(g->page_pool.free_count_total > 0);
+            g->page_pool.free_count_total--;
             need_reuse = (a->advised_mask & bit) != 0;
             if (need_reuse) {
                 a->advised_mask &= ~bit;
                 g->page_pool.advised_count--;
+                g->page_pool.reuse_calls++;
             }
             break;
         }
@@ -2821,6 +3372,10 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
             *arena_out = g->page_pool.arena_current;
             /* Never handed out since the arena was mapped. */
             *zeroed_out = true;
+        }
+        if (body != NULL) {
+            g->page_pool.acquired_in_window++;
+            page_pool_sample_demand(g, page_pool_now(g));
         }
         rb_native_mutex_unlock(&g->page_pool.lock);
 
@@ -2841,18 +3396,33 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
 }
 
 #ifdef HAVE_MMAP
+/* now comes from page_pool_now under the pool lock. */
 static void
-page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *arena)
+page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *arena, rb_hrtime_t now)
 {
-    ASSERT_PAGE_POOL_LOCKED(global_objspace);
+    rb_global_objspace_t *g = global_objspace;
 
-    uint32_t bit = (uint32_t)1 << page_pool_body_index(arena, body);
+    ASSERT_PAGE_POOL_LOCKED(g);
+
+    int i = page_pool_body_index(arena, body);
+    uint32_t bit = (uint32_t)1 << i;
 
     GC_ASSERT(!(arena->free_mask & bit));    /* double release */
     GC_ASSERT(!(arena->advised_mask & bit)); /* a body in use is never advised */
 
+    if (arena->free_mask == 0) {
+        arena->oldest_free_since = now;
+    }
     arena->free_mask |= bit;
     arena->zeroed_mask &= ~bit;
+    g->page_pool.free_count_total++;
+    arena->free_since[i] = now;
+    GC_ASSERT(now >= arena->newest_free_since);
+    arena->newest_free_since = now;
+    rb_hrtime_t due = rb_hrtime_add(now, page_pool_advise_idle);
+    if (due < ATOMIC_U64_LOAD_RELAXED(g->page_pool.next_due)) {
+        ATOMIC_U64_SET_RELAXED(g->page_pool.next_due, due);
+    }
     asan_poison_memory_region(body, HEAP_PAGE_SIZE);
 }
 #endif
@@ -2865,8 +3435,11 @@ page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena)
         rb_global_objspace_t *g = global_objspace;
 
         rb_native_mutex_lock(&g->page_pool.lock);
-        page_pool_release_locked(body, arena);
+        page_pool_release_locked(body, arena, page_pool_now(g));
         rb_native_mutex_unlock(&g->page_pool.lock);
+# if USE_PAGE_POOL_THREAD
+        page_pool_thread_notify(g);
+# endif
 #endif
     }
     else {
@@ -2874,68 +3447,209 @@ page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena)
     }
 }
 
-/* Allow the OS to reclaim pool memory.
+/* Whether a minor GC should run page_pool_reclaim: something may have become
+ * reclaimable (see next_due) and no reclaim has run for
+ * PAGE_POOL_MINOR_RECLAIM_INTERVAL.  Read without the pool lock, so a backwards
+ * clock step just defers the next pass. */
+static bool
+page_pool_reclaim_due(rb_global_objspace_t *g)
+{
+#ifdef HAVE_MMAP
+    if (!HEAP_PAGE_ALLOC_USE_MMAP) return false;
+    rb_hrtime_t now = rb_hrtime_now();
+    rb_hrtime_t since = rb_hrtime_sub(now, ATOMIC_U64_LOAD_RELAXED(g->page_pool.last_reclaim));
+    return now >= ATOMIC_U64_LOAD_RELAXED(g->page_pool.next_due) &&
+        since >= PAGE_POOL_MINOR_RECLAIM_INTERVAL;
+#else
+    return false;
+#endif
+}
+
+/* Allow the OS to reclaim pool memory. Runs at any local non-postmortem major GC, at a
+ * minor GC when page_pool_reclaim_due (see gc_sweep_finish), once after a global GC's
+ * sweep (see gc_start_global), and after a dead Ractor's objspace is absorbed (see
+ * objspace_absorb).  Decisions use elapsed idle time, so they don't depend on how often
+ * reclaims run (which scales with the number of Ractors).  budget caps the syscalls one
+ * pass may issue (see PAGE_POOL_RECLAIM_UNLIMITED).
  *
- * Step A: madvise free bodies, coalescing physically adjacent ones into a single call.
- * Step B: munmap arenas whose 32 bodies are all free, keeping one extra empty
- * arena as a retention buffer when the remaining free pool is < half an arena. */
+ * Step A: madvise free bodies idle for page_pool_advise_idle, coalescing physically
+ * adjacent ones into a single call.  The first warm_floor bodies in acquire order are
+ * left alone: warm_floor is the recent acquire rate x page_pool_advise_idle,
+ * decayed (see page_pool_warm_floor), so a workload that keeps refilling its
+ * heaps keeps that many bodies resident.
+ *
+ * Step B: munmap arenas whose 32 bodies are all free, outside the warm floor, and idle
+ * for page_pool_unmap_idle, keeping one extra empty arena as a retention buffer when
+ * the remaining free pool is < half an arena.
+ *
+ * Both steps also work out next_due, the earliest time anything left could become
+ * reclaimable, for page_pool_reclaim_due.
+ *
+ * Note on RSS: Step A advises through page_pool_advise, which by default drops RSS at
+ * the madvise (MADV_DONTNEED on Linux, MADV_FREE_REUSABLE on macOS).  Under
+ * RUBY_GC_LAZY_PAGE_PURGE=1 Linux uses MADV_FREE, so RSS falls only under memory
+ * pressure and Step B's munmap is the only unconditional drop; a VM_CHECK_MODE build
+ * still uses MADV_DONTNEED there, so don't read lazy-mode RSS off a debug build. */
 static void
-page_pool_reclaim(rb_global_objspace_t *g)
+page_pool_reclaim(rb_global_objspace_t *g, size_t budget)
 {
     if (!HEAP_PAGE_ALLOC_USE_MMAP) return;
 #ifdef HAVE_MMAP
     rb_native_mutex_lock(&g->page_pool.lock);
 
-    /* Step A — advise free bodies (immediate release: drop RSS now if the platform
-     * allows).  The mask is in address order, so walking it issues one call per run of
-     * physically adjacent bodies: a fully free arena costs one madvise rather than 32. */
-    if (g->page_pool.can_advise) {
-        for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
-            uint32_t advise_mask = a->free_mask & ~a->advised_mask;
-            uint32_t zeroed_mask = 0;
-            if (advise_mask == 0) continue; /* steady state */
+    const bool can_advise = g->page_pool.can_advise;
+    rb_hrtime_t now = page_pool_now(g);
 
-            for (int i = 0; i < PAGE_POOL_ARENA_BODIES; i++) {
-                if (!(advise_mask & ((uint32_t)1 << i))) continue;
+    /* Step A — advise idle free bodies.  Arenas are walked in acquire order (newest
+     * first; within one, the bodies the OS still backs, then the advised ones, each
+     * lowest index first) so the warm floor covers exactly the bodies the allocator will
+     * hand out next.  The bodies picked are advised in address order, one call per run of
+     * physically adjacent ones, so a fully free arena costs one madvise instead of 32.
+     * An exhausted budget stops the marking but not the walk; budget is charged per
+     * body, so the calls issued can only undershoot it. */
+    size_t warm_left = page_pool_warm_floor(g, now);
+    rb_hrtime_t next_due = RB_HRTIME_MAX;
+    bool any_warm = false;
+    bool deferred = false;
 
-                int run = i;
-                while (i + 1 < PAGE_POOL_ARENA_BODIES &&
-                       (advise_mask & ((uint32_t)1 << (i + 1)))) {
-                    i++;
-                }
-                int run_len = i - run + 1;
+    /* Nothing to walk for.  With nothing free neither step has anything to look at, and
+     * only a release can change that -- it lowers next_due itself.  With the floor over
+     * the whole free pool nothing can be advised and no arena unmapped (Step B skips a
+     * warm arena), so a walk would produce only next_due, and what frees a body up there
+     * is the floor's own decay. */
+    if (warm_left >= g->page_pool.free_count_total) {
+        if (g->page_pool.free_count_total > 0) {
+            next_due = rb_hrtime_add(now, page_pool_floor_half_life);
+        }
+        ATOMIC_U64_SET_RELAXED(g->page_pool.next_due, next_due);
+        ATOMIC_U64_SET_RELAXED(g->page_pool.last_reclaim, now);
+        rb_native_mutex_unlock(&g->page_pool.lock);
+        return;
+    }
 
-                bool zeroed;
-                rb_vm_map_reusable_immediate(page_pool_body_at(a, run),
-                                             (size_t)run_len * HEAP_PAGE_SIZE, 0, &zeroed);
-                if (zeroed) {
-                    for (int j = run; j <= i; j++) {
-                        zeroed_mask |= (uint32_t)1 << j;
-                    }
-                }
-                g->page_pool.advised_count += run_len;
+    for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
+        /* Step B reads has_warm only once every body is free, so an arena with nothing
+         * free needs neither the reset nor the walk. */
+        if (a->free_mask == 0) continue;
+        a->has_warm = false;
+
+        uint32_t candidates = can_advise ? a->free_mask & ~a->advised_mask : 0;
+
+        if (warm_left == 0) {
+            /* No warm bodies left to place, so this arena matters only if it has
+             * something advisable, and the oldest release bounds when that can happen. */
+            if (candidates == 0) continue;
+            rb_hrtime_t oldest_due = rb_hrtime_add(a->oldest_free_since,
+                                                   page_pool_advise_idle);
+            if (now < oldest_due) {
+                if (oldest_due < next_due) next_due = oldest_due;
+                continue;
             }
-            a->advised_mask |= advise_mask;
-            a->zeroed_mask |= zeroed_mask;
+        }
+        else {
+            /* The floor takes the unadvised bodies first, as acquire does; any it has
+             * left over land on advised ones, which have nothing more to give anyway. */
+            size_t take = (size_t)rb_popcount32(a->free_mask);
+            if (take > warm_left) take = warm_left;
+            warm_left -= take;
+            a->has_warm = true;
+            any_warm = true;
+            for (size_t k = 0; k < take && candidates; k++) {
+                candidates &= candidates - 1;
+            }
+        }
+
+        /* Conversely, once the latest release is due every body here is. */
+        const bool all_due =
+            now >= rb_hrtime_add(a->newest_free_since, page_pool_advise_idle);
+
+        rb_hrtime_t oldest = RB_HRTIME_MAX;
+        for (uint32_t m = a->free_mask; m; m &= m - 1) {
+            rb_hrtime_t t = a->free_since[ntz_int32(m)];
+            if (t < oldest) oldest = t;
+        }
+        a->oldest_free_since = oldest;
+
+        uint32_t advise_mask = 0;
+        for (uint32_t m = candidates; m; m &= m - 1) {
+            int i = ntz_int32(m);
+
+            if (!all_due) {
+                rb_hrtime_t due = rb_hrtime_add(a->free_since[i], page_pool_advise_idle);
+                if (now < due) {
+                    if (due < next_due) next_due = due;
+                    continue;
+                }
+            }
+            if (budget == 0) {
+                deferred = true;
+            }
+            else {
+                budget--;
+                advise_mask |= (uint32_t)1 << i;
+            }
+        }
+
+        /* Widened to 64 bits so the run arithmetic below has no 32-bit edge case: the
+         * high half is always zero, so ~mask always has a set bit to stop at. */
+        uint64_t left = advise_mask;
+        int base = 0;
+        while (left) {
+            int skip = ntz_int64(left);
+            left >>= skip;
+            base += skip;
+            int run_len = ntz_int64(~left);
+            uint32_t run_bits = (uint32_t)(((UINT64_C(1) << run_len) - 1) << base);
+
+            bool zeroed;
+            page_pool_advise(page_pool_body_at(a, base),
+                             (size_t)run_len * HEAP_PAGE_SIZE, &zeroed);
+            a->advised_mask |= run_bits;
+            if (zeroed) a->zeroed_mask |= run_bits;
+            g->page_pool.advised_count += run_len;
+            g->page_pool.advised_pages += run_len;
+            g->page_pool.advise_calls++;
+
+            left >>= run_len;
+            base += run_len;
         }
     }
 
     /* Step B — munmap fully-free arenas (with retention buffer).
      *
-     * total_free = sum(popcount(free_mask)). An arena is eligible when all 32 of its
-     * bodies are free. Keep one extra empty arena when the rest of the free pool is
-     * < half an arena, to avoid thrash. */
-    int total_free = 0;
+     * total_free is free_count_total, which acquire and release maintain under this
+     * lock.  An arena is eligible when all 32 of its bodies are free, none is inside the
+     * warm floor, and the last of them was released page_pool_unmap_idle ago.  Keep one
+     * extra empty arena when the rest of the free pool is < half an arena, to avoid
+     * thrash. */
+    int total_free = (int)g->page_pool.free_count_total;
+#if RGENGC_CHECK_MODE
+    int check_free = 0, check_advised = 0;
     for (struct arena_descriptor *a = g->page_pool.arenas; a; a = a->next) {
-        total_free += (int)rb_popcount32(a->free_mask);
+        check_free += (int)rb_popcount32(a->free_mask);
+        check_advised += (int)rb_popcount32(a->advised_mask);
     }
+    GC_ASSERT(check_free == total_free);
+    GC_ASSERT(check_advised == g->page_pool.advised_count);
+#endif
 
     bool retained_one = false;
     struct arena_descriptor **pp = &g->page_pool.arenas;
     // munmap fully free arenas
     while (*pp) {
         struct arena_descriptor *a = *pp;
-        if (a->free_mask != PAGE_POOL_ALL_BODIES) {
+        if (a->free_mask != PAGE_POOL_ALL_BODIES || a->has_warm) {
+            pp = &a->next;
+            continue;
+        }
+        rb_hrtime_t unmap_due = rb_hrtime_add(a->newest_free_since, page_pool_unmap_idle);
+        if (now < unmap_due) {
+            if (unmap_due < next_due) next_due = unmap_due;
+            pp = &a->next;
+            continue;
+        }
+        if (budget == 0) {
+            deferred = true;
             pp = &a->next;
             continue;
         }
@@ -2947,11 +3661,14 @@ page_pool_reclaim(rb_global_objspace_t *g)
             continue;
         }
 
+        budget--;
         *pp = a->next;
         if (munmap(a->start, a->size)) {
             rb_bug("page_pool_reclaim: munmap failed");
         }
         total_free -= PAGE_POOL_ARENA_BODIES;
+        g->page_pool.free_count_total -= PAGE_POOL_ARENA_BODIES;
+        /* Bodies that sat inside an earlier warm floor may still be unadvised. */
         g->page_pool.advised_count -= (int)rb_popcount32(a->advised_mask);
         GC_ASSERT(g->page_pool.advised_count >= 0);
         g->page_pool.arena_count--;
@@ -2966,9 +3683,244 @@ page_pool_reclaim(rb_global_objspace_t *g)
         free(a);
     }
 
+    /* Bodies held by the warm floor become reclaimable as it decays; look again then. */
+    if (any_warm) {
+        rb_hrtime_t warm_due = rb_hrtime_add(now, page_pool_floor_half_life);
+        if (warm_due < next_due) next_due = warm_due;
+    }
+    /* Work the budget cut short is due now; the minor-GC interval still paces it. */
+    if (deferred) next_due = now;
+    ATOMIC_U64_SET_RELAXED(g->page_pool.next_due, next_due);
+    ATOMIC_U64_SET_RELAXED(g->page_pool.last_reclaim, now);
+
     rb_native_mutex_unlock(&g->page_pool.lock);
 #endif
 }
+
+#if USE_PAGE_POOL_THREAD
+/* Whether reclamation runs on its own thread; RUBY_GC_PAGE_POOL_THREAD=0 keeps it on the
+ * GC threads, which is also what a platform without the thread does. */
+#ifndef PAGE_POOL_THREAD_DEFAULT
+# define PAGE_POOL_THREAD_DEFAULT 1
+#endif
+static bool page_pool_thread_enabled = PAGE_POOL_THREAD_DEFAULT;
+
+/* How late the reclaimer may be woken rather than woken again: a release that moves
+ * next_due earlier by less than this is left to the wait already pending, which is what
+ * keeps a burst of releases to a single wakeup. */
+#ifndef PAGE_POOL_THREAD_WAKE_SLACK_MSEC
+# define PAGE_POOL_THREAD_WAKE_SLACK_MSEC 100
+#endif
+#define PAGE_POOL_THREAD_WAKE_SLACK \
+    PAGE_POOL_MSEC2HRTIME(PAGE_POOL_THREAD_WAKE_SLACK_MSEC)
+
+/* Wait until next_due.  Returns false once the thread should exit.  A release only moves
+ * next_due earlier, so re-reading it on every wakeup is the whole schedule: a signal means
+ * "your deadline moved", not "run a pass now". */
+static bool
+page_pool_thread_wait(rb_global_objspace_t *g)
+{
+    rb_native_mutex_lock(&g->page_pool.wake_lock);
+
+    for (;;) {
+        if (g->page_pool.thread_state != PAGE_POOL_THREAD_RUNNING) {
+            ATOMIC_U64_SET_RELAXED(g->page_pool.thread_armed_until, RB_HRTIME_MAX);
+            rb_native_mutex_unlock(&g->page_pool.wake_lock);
+            return false;
+        }
+
+        /* next_due is written under page_pool.lock and read here under wake_lock, so a
+         * release that lands between this read and the wait below is not lost: the
+         * notify that follows it cannot signal until this thread is waiting. */
+        rb_hrtime_t due = ATOMIC_U64_LOAD_RELAXED(g->page_pool.next_due);
+        rb_hrtime_t now = rb_hrtime_now();
+
+        if (due != RB_HRTIME_MAX && now >= due) {
+            ATOMIC_U64_SET_RELAXED(g->page_pool.thread_armed_until, 0);
+            rb_native_mutex_unlock(&g->page_pool.wake_lock);
+            return true;
+        }
+
+        ATOMIC_U64_SET_RELAXED(g->page_pool.thread_armed_until, due);
+        if (due == RB_HRTIME_MAX) {
+            /* Nothing is cached, so nothing will become due on its own: sleep until a
+             * release says otherwise, leaving an idle process without a timer wakeup. */
+            rb_native_cond_wait(&g->page_pool.wake_cond, &g->page_pool.wake_lock);
+        }
+        else {
+            uint64_t msec = (due - now + RB_HRTIME_PER_MSEC - 1) / RB_HRTIME_PER_MSEC;
+            rb_native_cond_timedwait(&g->page_pool.wake_cond, &g->page_pool.wake_lock,
+                                     (unsigned long)(msec > 0 ? msec : 1));
+        }
+    }
+}
+
+static void *
+page_pool_thread_func(void *arg)
+{
+    rb_global_objspace_t *g = (rb_global_objspace_t *)arg;
+
+#ifdef HAVE_PTHREAD_SETNAME_NP
+# ifdef __APPLE__
+    pthread_setname_np("ruby:page_pool");
+# else
+    pthread_setname_np(pthread_self(), "ruby:page_pool");
+# endif
+#endif
+
+    while (page_pool_thread_wait(g)) {
+        /* Unbudgeted: the budget exists to keep a syscall burst out of a GC pause, and
+         * there is no pause here to protect. */
+        page_pool_reclaim(g, PAGE_POOL_RECLAIM_UNLIMITED);
+    }
+
+    return NULL;
+}
+
+/* Start the reclaimer.  Called with wake_lock held, from the first release that finds no
+ * thread: creating it lazily keeps it out of processes that never fill the pool. */
+static void
+page_pool_thread_start_locked(rb_global_objspace_t *g)
+{
+    GC_ASSERT(g->page_pool.thread_state == PAGE_POOL_THREAD_STOPPED);
+
+    if (!g->page_pool.wake_cond_initialized) {
+        rb_native_cond_initialize(&g->page_pool.wake_cond);
+        g->page_pool.wake_cond_initialized = true;
+    }
+
+    /* The reclaimer has no Ruby thread to deliver a signal to, so mask everything across
+     * the create and let it inherit an empty set. */
+    sigset_t set, oldset;
+    sigfillset(&set);
+    if (pthread_sigmask(SIG_SETMASK, &set, &oldset) != 0) {
+        g->page_pool.thread_state = PAGE_POOL_THREAD_FAILED;
+        return;
+    }
+
+    g->page_pool.thread_state = PAGE_POOL_THREAD_RUNNING;
+    int err = pthread_create(&g->page_pool.thread_id, NULL, page_pool_thread_func, g);
+    if (err != 0) {
+        g->page_pool.thread_state = PAGE_POOL_THREAD_FAILED;
+    }
+
+    /* Leaving the calling thread with every signal blocked would change the program's
+     * behaviour, not just the pool's. */
+    if (pthread_sigmask(SIG_SETMASK, &oldset, NULL) != 0) {
+        rb_bug("page_pool_thread_start_locked: could not restore the signal mask");
+    }
+}
+
+/* Returns whether there was a thread to join. */
+static bool
+page_pool_thread_stop(rb_global_objspace_t *g)
+{
+    rb_native_mutex_lock(&g->page_pool.wake_lock);
+    if (g->page_pool.thread_state != PAGE_POOL_THREAD_RUNNING) {
+        rb_native_mutex_unlock(&g->page_pool.wake_lock);
+        return false;
+    }
+    g->page_pool.thread_state = PAGE_POOL_THREAD_STOPPING;
+    rb_native_cond_signal(&g->page_pool.wake_cond);
+    rb_native_mutex_unlock(&g->page_pool.wake_lock);
+
+    /* The thread only checks the state between passes, so this waits out a pass in
+     * progress and returns with the arena list consistent and lock released. */
+    if (pthread_join(g->page_pool.thread_id, NULL)) {
+        rb_bug("page_pool_thread_stop: pthread_join failed");
+    }
+    g->page_pool.thread_state = PAGE_POOL_THREAD_STOPPED;
+    ATOMIC_U64_SET_RELAXED(g->page_pool.thread_armed_until, RB_HRTIME_MAX);
+    return true;
+}
+
+/* Bodies have gone back to the pool.  Called with no page pool lock held. */
+static void
+page_pool_thread_notify(rb_global_objspace_t *g)
+{
+    if (!page_pool_thread_enabled) return;
+
+    /* The common case is a release whose deadline is no earlier than the one the
+     * reclaimer is already waiting on -- releases lower next_due to a minimum, so every
+     * release after the first in a burst lands here -- and that case costs two relaxed
+     * loads and no lock.  A thread that is awake reads as 0 and needs no signal either:
+     * it re-reads next_due when its pass ends. */
+    rb_hrtime_t due = ATOMIC_U64_LOAD_RELAXED(g->page_pool.next_due);
+    if (due != RB_HRTIME_MAX) due = rb_hrtime_add(due, PAGE_POOL_THREAD_WAKE_SLACK);
+    if (ATOMIC_U64_LOAD_RELAXED(g->page_pool.thread_armed_until) <= due) return;
+
+    rb_native_mutex_lock(&g->page_pool.wake_lock);
+    switch (g->page_pool.thread_state) {
+      case PAGE_POOL_THREAD_STOPPED:
+        page_pool_thread_start_locked(g);
+        g->page_pool.thread_notifications++;
+        break;
+      case PAGE_POOL_THREAD_RUNNING:
+        rb_native_cond_signal(&g->page_pool.wake_cond);
+        g->page_pool.thread_notifications++;
+        break;
+      case PAGE_POOL_THREAD_STOPPING:
+      case PAGE_POOL_THREAD_FAILED:
+        break;
+    }
+    rb_native_mutex_unlock(&g->page_pool.wake_lock);
+}
+
+/* No reclaimer may be running when the child is snapshotted: a pass in flight leaves an
+ * arena off the list but not yet unmapped, and rb_gc_vm_barrier does not stop it because
+ * it is not a Ruby thread.  The state is parked at STOPPING across the fork so a release
+ * in the meantime cannot start a replacement. */
+static void
+page_pool_thread_before_fork(rb_global_objspace_t *g)
+{
+    g->page_pool.thread_stopped_for_fork = page_pool_thread_stop(g);
+
+    rb_native_mutex_lock(&g->page_pool.wake_lock);
+    if (g->page_pool.thread_state == PAGE_POOL_THREAD_STOPPED) {
+        g->page_pool.thread_state = PAGE_POOL_THREAD_STOPPING;
+    }
+    rb_native_mutex_unlock(&g->page_pool.wake_lock);
+}
+
+/* The child's copies of wake_lock and wake_cond are re-initialized rather than destroyed:
+ * destroying one that was held at the fork moment reports EBUSY (see the timer thread). */
+static void
+page_pool_thread_after_fork(rb_global_objspace_t *g, bool child)
+{
+    if (child) {
+        page_pool_lock_initialize(&g->page_pool.wake_lock);
+        if (g->page_pool.wake_cond_initialized) {
+            rb_native_cond_initialize(&g->page_pool.wake_cond);
+        }
+    }
+
+    rb_native_mutex_lock(&g->page_pool.wake_lock);
+    ATOMIC_U64_SET_RELAXED(g->page_pool.thread_armed_until, RB_HRTIME_MAX);
+    if (g->page_pool.thread_state == PAGE_POOL_THREAD_STOPPING) {
+        g->page_pool.thread_state = PAGE_POOL_THREAD_STOPPED;
+    }
+    if (g->page_pool.thread_stopped_for_fork) {
+        g->page_pool.thread_stopped_for_fork = false;
+        if (g->page_pool.thread_state == PAGE_POOL_THREAD_STOPPED) {
+            page_pool_thread_start_locked(g);
+        }
+    }
+    rb_native_mutex_unlock(&g->page_pool.wake_lock);
+}
+
+/* Teardown still frees pages, and each batch notifies, so this clears the flag the notify
+ * checks first instead of relying on the join alone. */
+static void
+page_pool_thread_shutdown(rb_global_objspace_t *g)
+{
+    page_pool_thread_enabled = false;
+    page_pool_thread_stop(g);
+}
+
+# define PAGE_POOL_THREAD_ON_P() page_pool_thread_enabled
+#else
+# define PAGE_POOL_THREAD_ON_P() false
+#endif
 
 static struct heap_page_body *
 heap_page_body_allocate(struct arena_descriptor **arena_out, bool *zeroed_out)
@@ -3017,9 +3969,15 @@ heap_page_allocate(rb_objspace_t *objspace)
         rb_memerror();
     }
 
-    uintptr_t start = (uintptr_t)page_body + sizeof(struct heap_page_header);
-    uintptr_t end = (uintptr_t)page_body + HEAP_PAGE_SIZE;
+    uintptr_t body = (uintptr_t)page_body;
+    uintptr_t start = body + sizeof(struct heap_page_header);
+    uintptr_t end = body + HEAP_PAGE_SIZE;
 
+    /* Key on body, as objspace_absorb does: sorted is searched by body range, and a
+     * page detached to the empty pool has start == 0 while staying in sorted.  Only
+     * reaching here with the empty pool drained keeps a start key monotonic, which is
+     * a guarantee heap_page_allocate_and_initialize happens to provide rather than one
+     * this search states for itself. */
     size_t lo = 0;
     size_t hi = rb_darray_size(objspace->heap_pages.sorted);
     while (lo < hi) {
@@ -3027,10 +3985,10 @@ heap_page_allocate(rb_objspace_t *objspace)
 
         size_t mid = (lo + hi) / 2;
         mid_page = rb_darray_get(objspace->heap_pages.sorted, mid);
-        if ((uintptr_t)mid_page->start < start) {
+        if ((uintptr_t)mid_page->body < body) {
             lo = mid + 1;
         }
-        else if ((uintptr_t)mid_page->start > start) {
+        else if ((uintptr_t)mid_page->body > body) {
             hi = mid;
         }
         else {
@@ -3048,6 +4006,7 @@ heap_page_allocate(rb_objspace_t *objspace)
     page->flags.body_zeroed = zeroed;
     page_body->header.page = page;
     page->objspace = objspace;
+    page_bitmap_set(objspace, page, 0);
 
     objspace->heap_pages.allocated_pages++;
 
@@ -3710,16 +4669,11 @@ ptr_in_page_body_p(const void *ptr, const void *memb)
     }
 }
 
-PUREFUNC(static inline struct heap_page *heap_page_for_ptr(rb_objspace_t *objspace, uintptr_t ptr);)
+PUREFUNC(static inline struct heap_page *heap_page_for_ptr_bsearch(rb_objspace_t *objspace, uintptr_t ptr);)
 static inline struct heap_page *
-heap_page_for_ptr(rb_objspace_t *objspace, uintptr_t ptr)
+heap_page_for_ptr_bsearch(rb_objspace_t *objspace, uintptr_t ptr)
 {
     struct heap_page **res;
-
-    if (ptr < (uintptr_t)heap_pages_lomem ||
-            ptr > (uintptr_t)heap_pages_himem) {
-        return NULL;
-    }
 
     res = bsearch((void *)ptr, rb_darray_ref(objspace->heap_pages.sorted, 0),
                   rb_darray_size(objspace->heap_pages.sorted), sizeof(struct heap_page *),
@@ -3731,6 +4685,48 @@ heap_page_for_ptr(rb_objspace_t *objspace, uintptr_t ptr)
     else {
         return NULL;
     }
+}
+
+/* A set bit means the body is in heap_pages.sorted, which is what makes reading its
+ * header -- and so resolving the page in O(1) -- safe for an address that may be
+ * anything at all.  Without the bitmap this is a bsearch whose comparator dereferences
+ * a heap_page per probe, so a rejected word costs a chain of dependent misses. */
+PUREFUNC(static inline struct heap_page *heap_page_for_ptr(rb_objspace_t *objspace, uintptr_t ptr);)
+static inline struct heap_page *
+heap_page_for_ptr(rb_objspace_t *objspace, uintptr_t ptr)
+{
+    if (ptr < (uintptr_t)heap_pages_lomem ||
+            ptr > (uintptr_t)heap_pages_himem) {
+        return NULL;
+    }
+
+    const struct heap_page_bitmap *bm = &objspace->heap_pages.page_bitmap;
+    if (RB_LIKELY(bm->bits != NULL)) {
+        struct heap_page *page = NULL;
+        uintptr_t body = (uintptr_t)GET_PAGE_BODY(ptr);
+
+        /* Implied by the lomem check and base <= lomem, but two instructions to rule
+         * out an underflowed index. */
+        if (body >= bm->base) {
+            size_t i = PAGE_BITMAP_INDEX(bm, body);
+            if (i < bm->nbits && (PAGE_BITMAP_WORD(bm, i) & PAGE_BITMAP_BIT(i))) {
+                /* The bitmap answers membership; the caller wants the page, and the only
+                 * O(1) body->page map is in the body header, which compaction mprotects
+                 * PROT_NONE along with the rest of the body.  While that is possible, fall
+                 * back to the bsearch, which reads struct heap_page and never a body. */
+                if (RB_UNLIKELY(objspace->flags.page_bodies_maybe_locked)) {
+                    page = heap_page_for_ptr_bsearch(objspace, ptr);
+                }
+                else {
+                    page = GET_PAGE_BODY(ptr)->header.page;
+                }
+            }
+        }
+        GC_ASSERT(page == heap_page_for_ptr_bsearch(objspace, ptr));
+        return page;
+    }
+
+    return heap_page_for_ptr_bsearch(objspace, ptr);
 }
 
 PUREFUNC(static inline bool is_pointer_to_heap(rb_objspace_t *objspace, const void *ptr);)
@@ -4649,6 +5645,54 @@ objspace_free_slots(rb_objspace_t *objspace)
     return objspace_available_slots(objspace) - objspace_live_slots(objspace) - total_final_slots_count(objspace);
 }
 
+/* How many of `pages` (covering `total_slots`, of which `free_slots` are free) may be
+ * released.  The policy -- how much may stay free before a page is surplus -- is shared
+ * by gc_marks_finish, which passes its pre-sweep prediction, and the global GC, which
+ * passes post-sweep truth (see objspace_post_sweep_freeable_pages).  Approximates using
+ * the average slots-per-page across all heaps. */
+static size_t
+objspace_freeable_pages(rb_objspace_t *objspace, size_t total_slots, size_t free_slots, size_t pages)
+{
+    GC_ASSERT(free_slots <= total_slots);
+
+    /* No Ractor-count multiplier: the initial size is per objspace and only this
+     * objspace's own Ractor allocates from it (gc_sweep_finish_heap's floor likewise). */
+    size_t max_free_slots = (size_t)(total_slots * gc_params.heap_free_slots_max_ratio);
+    size_t total_init_slots = 0;
+    for (int i = 0; i < HEAP_COUNT; i++) {
+        total_init_slots += objspace_heap_init_bytes(objspace) / heaps[i].slot_size;
+    }
+    if (max_free_slots < total_init_slots) max_free_slots = total_init_slots;
+
+    if (free_slots <= max_free_slots) return 0;
+
+    return pages > 0 ? (free_slots - max_free_slots) * pages / total_slots : 0;
+}
+
+/* Post-sweep mirror of gc_marks_finish's freeable_pages computation, for the global GC.
+ * It runs after the sweep for two reasons: marked_slots is not per-objspace there (every
+ * mark lands on the driver, so the pre-sweep prediction is unusable), and compaction runs
+ * after marking and is what empties most pages.  Empty pages are already detached from
+ * the heaps here, so fold them back in at the average slots-per-page. */
+static size_t
+objspace_post_sweep_freeable_pages(rb_objspace_t *objspace)
+{
+    size_t empty_pages = objspace->empty_pages_count;
+    if (empty_pages == 0) return 0;
+
+    size_t eden_slots = objspace_available_slots(objspace);
+    size_t eden_pages = heap_eden_total_pages(objspace);
+    if (eden_pages == 0) return empty_pages;  /* no attached pages: nothing to protect */
+
+    size_t avg_slots = eden_slots / eden_pages;
+    size_t total_slots = eden_slots + empty_pages * avg_slots;
+    size_t free_slots = objspace_free_slots(objspace) + empty_pages * avg_slots;
+
+    size_t freeable = objspace_freeable_pages(objspace, total_slots, free_slots,
+                                              eden_pages + empty_pages);
+    return freeable < empty_pages ? freeable : empty_pages;
+}
+
 static void
 gc_setup_mark_bits(struct heap_page *page)
 {
@@ -4680,6 +5724,9 @@ enum {HEAP_PAGE_LOCK = PROT_NONE, HEAP_PAGE_UNLOCK = PROT_READ | PROT_WRITE};
 static void
 lock_page_body(rb_objspace_t *objspace, struct heap_page_body *body)
 {
+    /* Before the mprotect: a reader must never see a clear flag over a locked body. */
+    objspace->flags.page_bodies_maybe_locked = TRUE;
+
     if (!protect_page_body(body, HEAP_PAGE_LOCK)) {
         rb_bug("Couldn't protect page %p, errno: %s", (void *)body, strerror(errno));
     }
@@ -4983,6 +6030,7 @@ gc_compact_finish(rb_objspace_t *objspace)
         rb_heap_t *heap = &heaps[i];
         gc_unprotect_pages(objspace, heap);
     }
+    objspace->flags.page_bodies_maybe_locked = FALSE;
 
     if (!global_objspace->global_gc.compacting) uninstall_handlers();
 
@@ -5844,10 +6892,30 @@ gc_sweep_finish(rb_objspace_t *objspace)
 
     gc_prof_set_heap_info(objspace);
     heap_pages_free_unused_pages(objspace);
-    if (rb_gc_single_objspace_p() && is_full_marking(objspace)) {
+    if (!objspace->flags.during_global_gc && !objspace->flags.during_postmortem) {
         /* gc_marks_finish retains ~2/3 of empty pages in objspace->empty_pages for reuse,
-         * only the excess reaches the pool. */
-        page_pool_reclaim(global_objspace);
+         * only the excess reaches the pool.  A minor GC reclaims only when something may
+         * be reclaimable and the last reclaim was a while ago, so pages it frees aren't
+         * left resident until the next major GC -- on a budget, since a large pool would
+         * otherwise put a burst of syscalls in a minor pause.  A global GC suppresses this
+         * per-objspace reclaim; gc_start_global runs a single reclaim after its sweep
+         * instead.  A postmortem GC suppresses it too; absorbing the dead Ractor's
+         * objspace runs one reclaim after its pages have been returned to the pool.
+         *
+         * With the reclamation thread on, heap_pages_free_unused_pages above has already
+         * notified it, so none of this runs in the pause -- except for an explicit
+         * GC.start, where returning memory now is the point of the call. */
+        if (is_full_marking(objspace)) {
+            /* GPR_FLAG_METHOD means the application called GC.start rather than the heap
+             * deciding on its own, so it asked for the memory back now. */
+            if (!PAGE_POOL_THREAD_ON_P() ||
+                (objspace->profile.latest_gc_info & GPR_FLAG_METHOD)) {
+                page_pool_reclaim(global_objspace, PAGE_POOL_RECLAIM_UNLIMITED);
+            }
+        }
+        else if (!PAGE_POOL_THREAD_ON_P() && page_pool_reclaim_due(global_objspace)) {
+            page_pool_reclaim(global_objspace, PAGE_POOL_MINOR_RECLAIM_BUDGET);
+        }
     }
 #if RGENGC_ESTIMATE_OLDMALLOC
     if (!is_full_marking(objspace)) {
@@ -7536,6 +8604,39 @@ gc_verify_internal_consistency_(rb_objspace_t *objspace, bool world_stopped)
     data.world_stopped = world_stopped;
     gc_report(5, objspace, "gc_verify_internal_consistency: start\n");
 
+    /* heap_page_for_ptr_bsearch orders by body address, and a page detached to the
+     * empty pool has start == 0 while staying in sorted, so an insertion that compared
+     * page->start would leave sorted unordered and the bsearch would then miss live
+     * pages. */
+    for (size_t i = 1; i < rb_darray_size(objspace->heap_pages.sorted); i++) {
+        struct heap_page *prev = rb_darray_get(objspace->heap_pages.sorted, i - 1);
+        struct heap_page *page = rb_darray_get(objspace->heap_pages.sorted, i);
+        GC_ASSERT((uintptr_t)prev->body < (uintptr_t)page->body);
+    }
+
+    /* The page bitmap must agree with sorted in both directions.  A missing bit only
+     * costs speed, but a bit left set over a freed body resolves to a dangling
+     * heap_page, so count the set bits too rather than just checking membership. */
+    {
+        const struct heap_page_bitmap *bm = &objspace->heap_pages.page_bitmap;
+        if (bm->bits != NULL) {
+            for (size_t i = 0; i < rb_darray_size(objspace->heap_pages.sorted); i++) {
+                struct heap_page *page = rb_darray_get(objspace->heap_pages.sorted, i);
+                uintptr_t body = (uintptr_t)page->body;
+                GC_ASSERT(body >= bm->base);
+                size_t bit = PAGE_BITMAP_INDEX(bm, body);
+                GC_ASSERT(bit < bm->nbits);
+                GC_ASSERT(PAGE_BITMAP_WORD(bm, bit) & PAGE_BITMAP_BIT(bit));
+            }
+
+            size_t set = 0;
+            for (size_t w = 0; w < PAGE_BITMAP_WORDS(bm->nbits); w++) {
+                set += rb_popcount_intptr(bm->bits[w]);
+            }
+            GC_ASSERT(set == rb_darray_size(objspace->heap_pages.sorted));
+        }
+    }
+
     /* check relations */
     for (size_t i = 0; i < rb_darray_size(objspace->heap_pages.sorted); i++) {
         struct heap_page *page = rb_darray_get(objspace->heap_pages.sorted, i);
@@ -7872,45 +8973,19 @@ gc_marks_finish(rb_objspace_t *objspace)
 #endif
 
     {
-        /* Only this objspace's own Ractor allocates from it.  The main objspace
-         * keeps the VM-wide count it has used since before per-Ractor GC. */
-        const unsigned long ractor_cnt = objspace == global_objspace->main_objspace
-            ? rb_gc_vm_ractor_count() : 1;
-        const unsigned long r_mul = ractor_cnt > 8 ? 8 : ractor_cnt; // upto 8
-
         size_t total_slots = objspace_available_slots(objspace);
         size_t sweep_slots = total_slots - objspace->marked_slots; /* will be swept slots */
-        size_t max_free_slots = (size_t)(total_slots * gc_params.heap_free_slots_max_ratio);
         size_t min_free_slots = (size_t)(total_slots * gc_params.heap_free_slots_min_ratio);
-        if (min_free_slots < gc_params.heap_free_slots * r_mul) {
-            min_free_slots = gc_params.heap_free_slots * r_mul;
+        if (min_free_slots < gc_params.heap_free_slots) {
+            min_free_slots = gc_params.heap_free_slots;
         }
 
         int full_marking = is_full_marking(objspace);
 
         GC_ASSERT(objspace_available_slots(objspace) >= objspace->marked_slots);
 
-        /* Setup freeable slots. */
-        size_t total_init_slots = 0;
-        for (int i = 0; i < HEAP_COUNT; i++) {
-            total_init_slots += (objspace_heap_init_bytes(objspace) / heaps[i].slot_size) * r_mul;
-        }
-
-        if (max_free_slots < total_init_slots) {
-            max_free_slots = total_init_slots;
-        }
-
-        /* Approximate freeable pages using the average slots-per-pages across all heaps */
-        if (sweep_slots > max_free_slots) {
-            size_t excess_slots = sweep_slots - max_free_slots;
-            size_t total_heap_pages = heap_eden_total_pages(objspace);
-            heap_pages_freeable_pages = total_heap_pages > 0
-                ? excess_slots * total_heap_pages / total_slots
-                : 0;
-        }
-        else {
-            heap_pages_freeable_pages = 0;
-        }
+        heap_pages_freeable_pages = objspace_freeable_pages(objspace, total_slots, sweep_slots,
+                                                            heap_eden_total_pages(objspace));
 
         if (objspace->heap_pages.allocatable_bytes == 0 && sweep_slots < min_free_slots) {
             if (!full_marking && sweep_slots < min_free_slots * 7 / 8) {
@@ -8995,6 +10070,23 @@ gc_start_record(rb_objspace_t *objspace, unsigned int reason, bool full_mark)
 
 static bool gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool allow_skip);
 
+/* A zombie's garbage only a global cycle reclaims, but what survived the last one is
+ * live data, so retrigger only once as many pages again (at least TRIGGER) accumulate on
+ * top of it.  A fixed step would turn every GC stop-the-world forever behind one
+ * live-heavy unjoined zombie, and stop the world every TRIGGER pages while many dying
+ * Ractors are still referenced, each cycle finding almost nothing to free; growing with
+ * the survivors keeps the cycles' cost proportional to what they can reclaim, the way
+ * heap growth does for a local heap. */
+static bool
+gc_zombie_pages_due_p(void)
+{
+    size_t zp = global_objspace->zombie_total_pages;
+    size_t survivors = global_objspace->zombie_pages_survivors;
+    size_t base = survivors < zp ? survivors : zp;
+    size_t step = survivors > ZOMBIE_PAGES_TRIGGER ? survivors : ZOMBIE_PAGES_TRIGGER;
+    return zp - base >= step;
+}
+
 /* Decide whether this collection has to be global.  A local GC can reclaim neither
  * shareable objects nor zombie objspaces, so once those grow past their limits only a
  * global GC makes progress.  All inputs belong to this objspace. */
@@ -9005,15 +10097,16 @@ gc_need_global_p(rb_objspace_t *objspace)
     /* A Ractor's death must not stop the world, so the retire GC stays local. */
     if (objspace->flags.during_postmortem) return false;
     if (objspace->shareable_objects > objspace->shareable_objects_limit) return true;
-    /* A zombie's garbage only a global cycle reclaims, but what survived the last one
-     * is live data, so retrigger only once TRIGGER more pages accumulate on top of it.
-     * Otherwise one live-heavy unjoined zombie turns every GC stop-the-world forever. */
-    {
-        size_t zp = global_objspace->zombie_total_pages;
-        size_t base = global_objspace->zombie_pages_survivors < zp ? global_objspace->zombie_pages_survivors : zp;
-        if (zp - base >= ZOMBIE_PAGES_TRIGGER) return true;
-    }
-    return false;
+    /* Down to one Ractor but still multi (zombies, or an absorb since the last global
+     * cycle): the page trigger can't help, as no more Ractors will die to push it.  The
+     * last cycle ran while the zombies' Ractor objects were still referenced and counted
+     * them as survivors, and only a global sweep frees a Ractor object, so promote once.
+     * That cycle frees the Ractor objects, their merges reset sole_ractor_settled and the
+     * next GC is global again to clear gc_absorbed_since_global_gc; zombies that are still
+     * referenced after that keep it settled, so this costs at most two global cycles per
+     * drop to one Ractor. */
+    if (rb_gc_vm_ractor_count() == 1 && !global_objspace->sole_ractor_settled) return true;
+    return gc_zombie_pages_due_p();
 }
 
 static int
@@ -9631,6 +10724,26 @@ garbage_collect_with_gvl(rb_objspace_t *objspace, unsigned int reason)
     }
 }
 
+bool
+rb_gc_impl_zombie_gc_due_p(void *objspace_ptr)
+{
+    if (rb_gc_single_objspace_p()) return false;
+    return gc_zombie_pages_due_p();
+}
+
+/* The global GC a retiring Ractor handed to this one (rb_gc_objspace_retire).  Any GC
+ * since then may already have collected the zombies, so check again; a non-METHOD
+ * reason is what lets gc_start promote the collection to global via gc_need_global_p,
+ * and garbage_collect_with_gvl respects GC.disable like any automatic GC. */
+void
+rb_gc_impl_zombie_gc(void *objspace_ptr)
+{
+    rb_objspace_t *objspace = objspace_ptr;
+
+    if (!rb_gc_impl_zombie_gc_due_p(objspace)) return;
+    garbage_collect_with_gvl(objspace, GPR_DEFAULT_REASON);
+}
+
 static int
 gc_set_candidate_object_i(void *vstart, void *vend, size_t stride, void *data)
 {
@@ -9717,12 +10830,17 @@ rb_gc_impl_objspace_zombify(void *objspace_ptr)
 {
     rb_objspace_t *objspace = objspace_ptr;
     GC_ASSERT(objspace->zombie_pages == 0);
+    GC_ASSERT(objspace->zombie_survivor_pages == 0);
     objspace->zombie_pages = objspace_zombie_pages(objspace);
     global_objspace->zombie_total_pages += objspace->zombie_pages;
 }
 
 /* Re-measure every zombie this cycle covered, by difference, so a zombie parked after
- * the snapshot keeps the pages it was parked with.  Inside the barrier. */
+ * the snapshot keeps the pages it was parked with.  Inside the barrier.  Survivors start
+ * as the whole total, but a zombie this sweep disowned is absorbed right after the cycle
+ * and the absorb takes its share back out: counting it would raise the baseline by all
+ * the garbage just found, so the next trigger would wait for the backlog to grow back
+ * to this size. */
 static void
 gc_global_refresh_zombie_pages(void)
 {
@@ -9733,6 +10851,7 @@ gc_global_refresh_zombie_pages(void)
         global_objspace->zombie_total_pages -= objspace->zombie_pages;
         global_objspace->zombie_total_pages += pages;
         objspace->zombie_pages = pages;
+        objspace->zombie_survivor_pages = pages;
     }
     global_objspace->zombie_pages_survivors = global_objspace->zombie_total_pages;
 }
@@ -9868,6 +10987,15 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
             os->profile.latest_gc_info = reason;
             gc_reset_malloc_info(os, true);
         }
+    }
+
+    /* gc_marks_finish never runs in a global GC, so freeable_pages is a stale
+     * leftover from the last local cycle.  Zero it so the settle's and step 9's
+     * gc_sweep_finish drains are no-ops; the authoritative drain runs post-sweep
+     * below with final counts.  (The gc_marks_finish fraction is unusable here:
+     * marked_slots is not per-objspace during a global GC.) */
+    for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
+        global_objspace->global_gc.objspaces[i]->heap_pages.freeable_pages = 0;
     }
 
     /* step 3: settle every lazy sweep so the mark bits' meaning is fixed before the clear
@@ -10081,6 +11209,21 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
     }
     global_objspace->global_gc.compacting = false;
 
+    /* Post-sweep 65%-mirror drain: now that final counts are known, compute each
+     * objspace's freeable_pages from post-sweep totals and release the excess
+     * empty pages back to the pool, then run a single reclaim for all of them
+     * while the world is stopped. */
+    for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
+        rb_objspace_t *os = global_objspace->global_gc.objspaces[i];
+        os->heap_pages.freeable_pages = objspace_post_sweep_freeable_pages(os);
+        heap_pages_free_unused_pages(os);
+    }
+    /* The releases just above notified the reclamation thread; only do the work in the
+     * stopped world when there is no thread to do it. */
+    if (!PAGE_POOL_THREAD_ON_P()) {
+        page_pool_reclaim(global_objspace, PAGE_POOL_RECLAIM_UNLIMITED);
+    }
+
     /* A global GC never calls gc_marks_finish, which budgets heap growth
      * (allocatable_bytes).  An objspace still full after the global sweep (materializing
      * a large received copy, say) has no free pages, no empty pages, budget 0, and its next
@@ -10146,6 +11289,7 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
      * trigger above keeps firing on the stale numbers left when a joinable (slotted)
      * zombie retires without any pass merging it. */
     gc_global_refresh_zombie_pages();
+    global_objspace->sole_ractor_settled = rb_gc_vm_ractor_count() == 1;
 
     /* If the sweep above collected an unjoined Ractor object, ractor_free disowned its
      * zombie_objspaces entry and posted the merge to main as a postponed job; the objspace
@@ -10217,6 +11361,10 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     GC_ASSERT(global_objspace->zombie_total_pages >= src->zombie_pages);
     global_objspace->zombie_total_pages -= src->zombie_pages;
     src->zombie_pages = 0;
+    size_t survivor = src->zombie_survivor_pages;
+    if (survivor > global_objspace->zombie_pages_survivors) survivor = global_objspace->zombie_pages_survivors;
+    global_objspace->zombie_pages_survivors -= survivor;
+    src->zombie_survivor_pages = 0;
 
     /* Settle dst first: adding pages under a walking lazy-sweep cursor, or into a
      * half-marked incremental heap, would sweep the merged pages with src's stale mark
@@ -10352,6 +11500,10 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
                 else hi = mid;
             }
             rb_darray_insert_without_gc(&objspace->heap_pages.sorted, hi, page);
+            /* src's pages arrive in ascending address order, so the first one already
+             * widens the span by nearly the full amount: size the bitmap against the
+             * whole incoming batch, not the count inserted so far. */
+            page_bitmap_set(objspace, page, srcn - i - 1);
 
             if (heap_pages_lomem == 0 || heap_pages_lomem > start) heap_pages_lomem = start;
             if (heap_pages_himem < end) heap_pages_himem = end;
@@ -10360,6 +11512,7 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
         objspace->heap_pages.freed_pages += src->heap_pages.freed_pages;
         rb_darray_free_without_gc(src->heap_pages.sorted);
         src->heap_pages.sorted = NULL;
+        page_bitmap_free(&src->heap_pages.page_bitmap);
         /* The empty_pages chain's structs were freed in the loop above. */
         src->empty_pages = NULL;
         src->empty_pages_count = 0;
@@ -10471,6 +11624,15 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
         heap_pages_free_unused_pages(objspace);
     }
 
+    /* A dead Ractor's teardown just piled bodies into the pool; let reclaim advise or
+     * unmap whatever has been idle long enough now, rather than waiting for the next
+     * major GC.  Absorb holds the VM lock but no barrier; page_pool_reclaim is
+     * self-locking.  The reclamation thread was notified by those releases and takes this
+     * over when it is on. */
+    if (!PAGE_POOL_THREAD_ON_P()) {
+        page_pool_reclaim(global_objspace, PAGE_POOL_RECLAIM_UNLIMITED);
+    }
+
     global_objspace->during_absorb = prev_absorb;
 }
 
@@ -10478,6 +11640,9 @@ void
 rb_gc_impl_objspace_absorb(void *dst_ptr, void *src_ptr)
 {
     objspace_absorb(dst_ptr, src_ptr);
+    /* The merged objects were last marked under src, so the next global cycle has
+     * something new to see (see gc_need_global_p). */
+    global_objspace->sole_ractor_settled = false;
 }
 
 void
@@ -11225,6 +12390,12 @@ enum gc_stat_sym {
     gc_stat_sym_page_pool_arenas_freed,
     gc_stat_sym_page_pool_total_pages,
     gc_stat_sym_page_pool_discarded_pages,
+    gc_stat_sym_page_pool_advises,
+    gc_stat_sym_page_pool_advised_pages,
+    gc_stat_sym_page_pool_reuses,
+    gc_stat_sym_page_pool_free_pages,
+    gc_stat_sym_page_pool_warm_floor,
+    gc_stat_sym_page_pool_thread_notifications,
     gc_stat_sym_last
 };
 
@@ -11282,6 +12453,12 @@ setup_gc_stat_symbols(void)
     S(page_pool_arenas_freed);
     S(page_pool_total_pages);
     S(page_pool_discarded_pages);
+    S(page_pool_advises);
+    S(page_pool_advised_pages);
+    S(page_pool_reuses);
+    S(page_pool_free_pages);
+    S(page_pool_warm_floor);
+    S(page_pool_thread_notifications);
 #undef S
 }
 
@@ -11355,6 +12532,12 @@ gc_process_stat(VALUE hash_or_sym)
     SET64(page_pool_arenas_freed, global_objspace->page_pool.arenas_unmapped);
     SET64(page_pool_total_pages, (uint64_t)page_pool_arenas * PAGE_POOL_ARENA_BODIES);
     SET64(page_pool_discarded_pages, global_objspace->page_pool.advised_count);
+    SET64(page_pool_advises, global_objspace->page_pool.advise_calls);
+    SET64(page_pool_advised_pages, global_objspace->page_pool.advised_pages);
+    SET64(page_pool_reuses, global_objspace->page_pool.reuse_calls);
+    SET64(page_pool_free_pages, global_objspace->page_pool.free_count_total);
+    SET64(page_pool_warm_floor, global_objspace->page_pool.warm_floor);
+    SET64(page_pool_thread_notifications, global_objspace->page_pool.thread_notifications);
 
 #undef SET64
 
@@ -11826,6 +13009,54 @@ rb_gc_impl_set_params(void *objspace_ptr)
     }
     get_envparam_size  ("RUBY_GC_OLDMALLOC_LIMIT_MAX", &gc_params.oldmalloc_limit_max, 0);
     get_envparam_double("RUBY_GC_OLDMALLOC_LIMIT_GROWTH_FACTOR", &gc_params.oldmalloc_limit_growth_factor, 1.0, 0.0, FALSE);
+#endif
+
+    /* get_envparam_size rejects 0, so these are in msec: 1 is near enough to "no wait"
+     * for a test that wants to drive page_pool_reclaim's two steps. */
+    size_t msec = (size_t)(page_pool_advise_idle / RB_HRTIME_PER_MSEC);
+    if (get_envparam_size("RUBY_GC_PAGE_POOL_ADVISE_IDLE_MSEC", &msec, 0)) {
+        page_pool_advise_idle = rb_msec2hrtime(msec);
+    }
+    msec = (size_t)(page_pool_unmap_idle / RB_HRTIME_PER_MSEC);
+    if (get_envparam_size("RUBY_GC_PAGE_POOL_UNMAP_IDLE_MSEC", &msec, 0)) {
+        page_pool_unmap_idle = rb_msec2hrtime(msec);
+    }
+    msec = (size_t)(page_pool_floor_half_life / RB_HRTIME_PER_MSEC);
+    if (get_envparam_size("RUBY_GC_PAGE_POOL_FLOOR_HALF_LIFE_MSEC", &msec, 0)) {
+        page_pool_floor_half_life = rb_msec2hrtime(msec);
+    }
+    if (page_pool_unmap_idle < page_pool_advise_idle) {
+        page_pool_unmap_idle = page_pool_advise_idle;
+    }
+
+    /* get_envparam_size rejects 0, which is the value that has to select immediate
+     * release, so this one is parsed here. */
+    const char *lazy_purge = getenv("RUBY_GC_LAZY_PAGE_PURGE");
+    if (lazy_purge != NULL && *lazy_purge != '\0') {
+        char *end;
+        long val = strtol(lazy_purge, &end, 10);
+        if (*end == '\0') {
+            page_pool_lazy_purge = (val != 0);
+        }
+        else if (RTEST(ruby_verbose)) {
+            fprintf(stderr, "invalid value for RUBY_GC_LAZY_PAGE_PURGE: %s\n", lazy_purge);
+        }
+    }
+
+#if USE_PAGE_POOL_THREAD
+    /* get_envparam_size rejects 0, which is the value that has to turn the thread off,
+     * so this one is parsed here. */
+    const char *ptr = getenv("RUBY_GC_PAGE_POOL_THREAD");
+    if (ptr != NULL && *ptr != '\0') {
+        char *end;
+        long val = strtol(ptr, &end, 10);
+        if (*end == '\0') {
+            page_pool_thread_enabled = (val != 0);
+        }
+        else if (RTEST(ruby_verbose)) {
+            fprintf(stderr, "invalid value for RUBY_GC_PAGE_POOL_THREAD: %s\n", ptr);
+        }
+    }
 #endif
 }
 
@@ -13452,6 +14683,10 @@ rb_gc_impl_objspace_free(void *objspace_ptr)
     if (is_lazy_sweeping(objspace))
         rb_bug("lazy sweeping underway when freeing object space");
 
+#if USE_PAGE_POOL_THREAD
+    page_pool_thread_shutdown(global_objspace);
+#endif
+
     free(objspace->profile.records);
     objspace->profile.records = NULL;
 
@@ -13459,6 +14694,7 @@ rb_gc_impl_objspace_free(void *objspace_ptr)
         heap_page_free(objspace, rb_darray_get(objspace->heap_pages.sorted, i));
     }
     rb_darray_free_without_gc(objspace->heap_pages.sorted);
+    page_bitmap_free(&objspace->heap_pages.page_bitmap);
     heap_pages_lomem = 0;
     heap_pages_himem = 0;
 
@@ -13523,6 +14759,10 @@ rb_gc_impl_before_fork(void *objspace_ptr)
 
     objspace->fork_vm_lock_lev = RB_GC_VM_LOCK();
     rb_gc_vm_barrier();
+
+#if USE_PAGE_POOL_THREAD
+    page_pool_thread_before_fork(global_objspace);
+#endif
 }
 
 void
@@ -13543,6 +14783,10 @@ rb_gc_impl_after_fork(void *objspace_ptr, rb_pid_t pid)
         global_objspace->main_objspace = objspace;
         page_pool_lock_initialize(&rb_global_objspace_instance.page_pool.lock);
     }
+
+#if USE_PAGE_POOL_THREAD
+    page_pool_thread_after_fork(global_objspace, pid == 0);
+#endif
 }
 
 VALUE rb_ident_hash_new_capa(rb_len_t size);
