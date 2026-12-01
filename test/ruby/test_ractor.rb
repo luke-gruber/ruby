@@ -1900,7 +1900,22 @@ class TestRactor < Test::Unit::TestCase
   # An exception out of the walk's callback longjmps through the mark function.  The mark
   # redirect has to be restored on the way out: if it leaks, the next real GC hands its
   # marking to obj_traverse instead of marking, and the heap is corrupted.
-  def test_make_shareable_data_child_freeze_can_raise
+  # A StandardError from #freeze is rescued inside the callback, so raise one that isn't.
+  def test_make_shareable_data_child_freeze_raise_exception
+    raiser = Class.new do
+      def freeze
+        raise Exception, "boom"
+      end
+    end
+    10.times do
+      set = Set.new([raiser.new])
+      assert_raise_with_message(Exception, "boom") { Ractor.make_shareable(set) }
+      refute Ractor.shareable?(set), "despite raising, the Set became shareable"
+    end
+    GC.start
+  end
+
+  def test_make_shareable_data_child_freeze_raise_runtime_error
     raiser = Class.new do
       def freeze
         raise "boom"
@@ -1908,25 +1923,14 @@ class TestRactor < Test::Unit::TestCase
     end
     10.times do
       set = Set.new([raiser.new])
-      assert_raise_with_message(RuntimeError, "boom") { Ractor.make_shareable(set) }
+      e = assert_raise_with_message(Ractor::Error, /raised calling #freeze/) { Ractor.make_shareable(set) }
+      assert_instance_of RuntimeError, e.cause
+      assert_equal "boom", e.cause.message
       refute Ractor.shareable?(set), "despite raising, the Set became shareable"
     end
     GC.start
   end
 
-  def assert_make_shareable(obj)
-    refute Ractor.shareable?(obj), "object was already shareable"
-    Ractor.make_shareable(obj)
-    assert Ractor.shareable?(obj), "object didn't become shareable"
-  end
-
-  def assert_unshareable(obj, msg=nil, exception: Ractor::IsolationError)
-    refute Ractor.shareable?(obj), "object is already shareable"
-    assert_raise_with_message(exception, msg) do
-      Ractor.make_shareable(obj)
-    end
-    refute Ractor.shareable?(obj), "despite raising, object became shareable"
-  end
   # $~ can hold the MatchData that a move hollows out in place.  The husk keeps
   # the old RMatch body, so a later match must allocate instead of reusing it
   # (a reused husk stays frozen and keeps its Ractor::MovedObject shape).
@@ -2440,5 +2444,124 @@ class TestRactor < Test::Unit::TestCase
       assert_equal ["sub"], r_copy_note
       GC.verify_internal_consistency
     RUBY
+  end
+
+  def test_error_includes_ivar
+    obj = Class.new do
+      def initialize
+        @unshareable = -> {}
+      end
+    end.new
+    assert_unshareable(obj, detailed_message: /from instance variable @unshareable of an instance of #<Class:/)
+  end
+
+  def test_error_includes_array_index
+    assert_unshareable([0, -> {}], detailed_message: /from Array element at index 1/)
+  end
+
+  def test_error_includes_hash_key_and_value
+    assert_unshareable({ unshareable: -> {} }, detailed_message: /from Hash value at key :unshareable/)
+  end
+
+  def test_error_includes_hash_unshareable_key
+    assert_unshareable({ -> {} => true }, detailed_message: /from Hash key #<Proc:0x[[:xdigit:]]+ #{__FILE__}:#{__LINE__}/)
+  end
+
+  def test_error_includes_hash_default_proc
+    h = Hash.new {}
+    assert_unshareable(h, detailed_message: /from Hash default proc/)
+  end
+
+  def test_error_includes_hash_default_value
+    h = Hash.new(Mutex.new)
+    assert_unshareable(h, detailed_message: /from Hash default value/, exception: Ractor::Error)
+  end
+
+  S = Struct.new(:member)
+  def test_error_includes_struct_member
+    s = S.new(-> {})
+    assert_unshareable(s, detailed_message: /from member :member of an instance of TestRactor::S/)
+  end
+
+  def test_error_includes_block_self
+    pr = -> {}
+    assert_unshareable(pr, detailed_message: /from block's self \(an instance of #{self.class.name}\)/)
+  end
+
+  def test_error_wraps_freeze_error
+    obj = Class.new do
+      undef_method :freeze
+    end.new
+    e = assert_unshareable(obj, /raised calling #freeze/, exception: Ractor::Error)
+    assert_equal NoMethodError, e.cause.class
+    assert_equal :freeze, e.cause.name
+  end
+
+  def test_error_for_module_instance_variable
+    assert_ractor(<<~'RUBY')
+      h = Hash.new {}.freeze
+      mod = Module.new do
+        attr_reader :unshareable
+        @unshareable = h
+      end
+      mod.extend(mod)
+      e = Ractor.new(mod) do |mod|
+        mod.unshareable
+      rescue
+        $!
+      end.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_match(/from Hash default proc/, e.detailed_message)
+    RUBY
+  end
+
+  def test_error_for_class_variable
+    assert_ractor(<<~'RUBY')
+      module ModuleWithUnshareableClassVariable
+        def self.unshareable = @@unshareable
+        @@unshareable = Hash.new {}.freeze
+      end
+      e = Ractor.new do |mod|
+        ModuleWithUnshareableClassVariable.unshareable
+      rescue
+        $!
+      end.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_match(/from Hash default proc/, e.detailed_message)
+    RUBY
+  end
+
+  def test_error_for_module_constant
+    assert_ractor(<<~'RUBY')
+      module ModuleWithUnshareableConstant
+        UNSHAREABLE = Hash.new {}.freeze
+      end
+
+      e = Ractor.new do
+        ModuleWithUnshareableConstant::UNSHAREABLE
+      rescue
+        $!
+      end.value
+      assert_kind_of(Ractor::IsolationError, e)
+      assert_match(/from Hash default proc/, e.detailed_message)
+    RUBY
+  end
+
+  private
+
+  def assert_make_shareable(obj)
+    refute Ractor.shareable?(obj), "object was already shareable"
+    Ractor.make_shareable(obj)
+    assert Ractor.shareable?(obj), "object didn't become shareable"
+  end
+
+  def assert_unshareable(obj, msg=//, detailed_message: nil, exception: Ractor::IsolationError)
+    refute Ractor.shareable?(obj), "object is already shareable"
+    e = assert_raise_with_message(exception, msg) do
+      Ractor.make_shareable(obj)
+    end
+    assert_match(detailed_message, e.detailed_message) if detailed_message
+    refute Ractor.shareable?(obj), "despite raising, object became shareable"
+    e
   end
 end
