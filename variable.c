@@ -1300,11 +1300,11 @@ cvar_set_ractor_check(VALUE klass, ID id)
 static void
 cvar_read_ractor_check(VALUE klass, ID id, VALUE val)
 {
-    VALUE chain = Qnil;
+    struct rb_ractor_error_chain chain = { .str = Qnil };
     if (UNLIKELY(!rb_class_owned_p(klass)) && !rb_class_field_shareable_p(klass, val, &chain)) {
         rb_raise(rb_eRactorIsolationError,
                  "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor%"PRIsVALUE,
-                 rb_id2str(id), klass, chain);
+                 rb_id2str(id), klass, chain.str);
     }
 }
 
@@ -1648,9 +1648,9 @@ rb_ivar_lookup(VALUE obj, ID id, VALUE undef)
     }
 
     if (is_class && val != undef && rb_is_instance_id(id)) {
-        VALUE chain = Qnil;
+        struct rb_ractor_error_chain chain = { .str = Qnil };
         if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_class_field_shareable_p(obj, val, &chain)) {
-            rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+            rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain.str,
             "can not get unshareable values from instance variables of classes/modules created by "
             "another Ractor (%"PRIsVALUE" from %"PRIsVALUE")", rb_id2str(id), rb_class_path(obj));
         }
@@ -1682,9 +1682,9 @@ rb_ivar_get_at(VALUE obj, attr_index_t index, ID id)
             VALUE fields_obj = RCLASS_WRITABLE_FIELDS_OBJ(obj);
             VALUE val = rb_imemo_fields_ptr(fields_obj)[index];
 
-            VALUE chain = Qnil;
+            struct rb_ractor_error_chain chain = { .str = Qnil };
             if (UNLIKELY(!rb_class_owned_p(obj)) && !rb_class_field_shareable_p(obj, val, &chain)) {
-                rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain,
+                rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain.str,
                 "can not get unshareable values from instance variables of classes/modules created by "
                 "another Ractor (%"PRIsVALUE" from %"PRIsVALUE")", rb_id2str(id), rb_class_path(obj));
             }
@@ -3490,11 +3490,11 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
                 return Qundef;
             }
             value = ce->value;
-            VALUE chain = Qnil;
+            struct rb_ractor_error_chain chain = { .str = Qnil };
             // before the warning, which may run Ruby: only this stack holds value until the owner has it
             if (!UNDEF_P(value) && UNLIKELY(!rb_class_owned_p(tmp)) && !rb_class_field_shareable_p(tmp, value, &chain)) {
                 rb_const_warn_if_deprecated(ce, tmp, id);
-                rb_const_unshareable_error(tmp, id, chain);
+                rb_const_unshareable_error(tmp, id, chain.str);
             }
             rb_const_warn_if_deprecated(ce, tmp, id);
             if (UNDEF_P(value)) {
@@ -3505,7 +3505,7 @@ rb_const_search_from(VALUE klass, ID id, int exclude, int recurse, int visibilit
                 if (ac) {
                     if (found_in) { *found_in = tmp; }
                     if (UNLIKELY(!rb_class_owned_p(tmp)) && !rb_class_field_shareable_p(tmp, ac->value, &chain)) {
-                        rb_const_unshareable_error(tmp, id, chain);
+                        rb_const_unshareable_error(tmp, id, chain.str);
                     }
                     return ac->value;
                 }

@@ -1698,17 +1698,17 @@ proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *mes
 VALUE
 rb_proc_ractor_make_shareable(VALUE self, VALUE replace_self)
 {
-    VALUE chain = Qnil;
+    struct rb_ractor_error_chain chain = { .str = Qnil };
     if (!rb_proc_ractor_make_shareable_continue(self, replace_self, &chain)) {
         rb_raise(rb_eRactorIsolationError,
                     "Proc's self is not shareable: %" PRIsVALUE "%"PRIsVALUE,
-                    self, chain);
+                    self, chain.str);
     }
     return self;
 }
 
 bool
-rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, VALUE *chain)
+rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain)
 {
     const rb_iseq_t *iseq = vm_proc_iseq(self);
 
