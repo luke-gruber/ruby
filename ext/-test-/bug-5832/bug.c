@@ -9,6 +9,9 @@ bug_funcall_callback(VALUE self, VALUE obj)
 void
 Init_bug_5832(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mBug = rb_define_module("Bug");
     rb_define_module_function(mBug, "funcall_callback", bug_funcall_callback, 1);
 }

@@ -29,6 +29,9 @@ lock_native_thread(VALUE self)
 void
 Init_lock_native_thread(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     int r;
 
     if ((r = pthread_key_create(&tls_key, NULL)) != 0) {

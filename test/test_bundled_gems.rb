@@ -4,11 +4,11 @@ require "bundled_gems"
 
 class TestBundlerGem < Gem::TestCase
   def setup
-    Gem::BUNDLED_GEMS::WARNED.clear
+    Gem::BUNDLED_GEMS.warned.clear
   end
 
   def teardown
-    Gem::BUNDLED_GEMS::WARNED.clear
+    Gem::BUNDLED_GEMS.warned.clear
   end
 
   def test_warning
@@ -88,6 +88,7 @@ class TestBundlerGem < Gem::TestCase
   end
 
   def test_no_warning_for_subfeature_found_outside_stdlib
+    omit "modifies $LOAD_PATH from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     # When a subfeature like "benchmark/ips" is found on $LOAD_PATH
     # from a non-standard-library location (e.g., benchmark-ips gem's lib dir),
     # don't warn even if the gem is not in specs (Bug #21828)

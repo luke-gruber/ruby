@@ -7,33 +7,35 @@ require 'fileutils'
 # FileUtils::DryRun tests
 
 module TestFileUtilsIncVisibility
+  shareable = defined?(Ractor.make_shareable) ?
+    ->(pr) { Ractor.make_shareable(pr) } : ->(pr) { pr }
 
   FileUtils::METHODS.each do |m|
-    define_method "test_singleton_visibility_#{m}" do
+    define_method "test_singleton_visibility_#{m}", &shareable.(proc do
       assert @fu_module.respond_to?(m, true),
              "FileUtils::Verbose.#{m} is not defined"
       assert @fu_module.respond_to?(m, false),
              "FileUtils::Verbose.#{m} is not public"
-    end
+    end)
 
-    define_method "test_visibility_#{m}" do
+    define_method "test_visibility_#{m}", &shareable.(proc do
       assert respond_to?(m, true),
              "FileUtils::Verbose\##{m} is not defined"
       assert @fu_module.private_method_defined?(m),
              "FileUtils::Verbose\##{m} is not private"
-    end
+    end)
   end
 
   FileUtils::StreamUtils_.private_instance_methods.each do |m|
-    define_method "test_singleton_visibility_#{m}" do
+    define_method "test_singleton_visibility_#{m}", &shareable.(proc do
       assert @fu_module.respond_to?(m, true),
              "FileUtils::Verbose\##{m} is not defined"
-    end
+    end)
 
-    define_method "test_visibility_#{m}" do
+    define_method "test_visibility_#{m}", &shareable.(proc do
       assert respond_to?(m, true),
              "FileUtils::Verbose\##{m} is not defined"
-    end
+    end)
   end
 
 end

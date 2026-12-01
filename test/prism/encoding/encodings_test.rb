@@ -7,14 +7,14 @@ require_relative "../test_helper"
 module Ruby::Prism
   class EncodingsTest < TestCase
     # Emacs-Mule, and the encodings that share its characters.
-    EMACS_MULE_ENCODINGS = [Encoding::Emacs_Mule, Encoding::Stateless_ISO_2022_JP, Encoding::Stateless_ISO_2022_JP_KDDI]
+    EMACS_MULE_ENCODINGS = [Encoding::Emacs_Mule, Encoding::Stateless_ISO_2022_JP, Encoding::Stateless_ISO_2022_JP_KDDI].freeze
 
     # These test that we're correctly parsing codepoints for each alias of each
     # encoding that prism supports.
     each_encoding do |encoding|
-      range = encoding_codepoints(encoding)
+      range = shareable(encoding_codepoints(encoding))
 
-      (encoding.names - %w[external internal filesystem locale]).each do |name|
+      (encoding.names - %w[external internal filesystem locale]).map(&:freeze).each do |name|
         define_method(:"test_encoding_#{name}") do
           assert_encoding(encoding, name, range)
         end

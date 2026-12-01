@@ -8,29 +8,29 @@ module Psych
   class TestBoolean < TestCase
     # true/false are booleans in both YAML 1.1 and 1.2.
     %w{ true True TRUE }.each do |truth|
-      define_method(:"test_#{truth}") do
+      define_method(:"test_#{truth}", &shareable_proc(proc do
         assert_equal true, Psych.load("--- #{truth}")
-      end
+      end))
     end
 
     %w{ false False FALSE }.each do |truth|
-      define_method(:"test_#{truth}") do
+      define_method(:"test_#{truth}", &shareable_proc(proc do
         assert_equal false, Psych.load("--- #{truth}")
-      end
+      end))
     end
 
     # yes/on and no/off are booleans only under YAML 1.1 (the libyaml backend).
     # The YAML 1.2 libfyaml backend keeps them as plain strings.
     %w{ yes Yes YES on On ON }.each do |truth|
-      define_method(:"test_#{truth}") do
+      define_method(:"test_#{truth}", &shareable_proc(proc do
         assert_equal(libfyaml? ? truth : true, Psych.load("--- #{truth}"))
-      end
+      end))
     end
 
     %w{ no No NO off Off OFF }.each do |truth|
-      define_method(:"test_#{truth}") do
+      define_method(:"test_#{truth}", &shareable_proc(proc do
         assert_equal(libfyaml? ? truth : false, Psych.load("--- #{truth}"))
-      end
+      end))
     end
 
     ###

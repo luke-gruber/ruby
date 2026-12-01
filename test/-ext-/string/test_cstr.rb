@@ -3,7 +3,7 @@ require 'test/unit'
 require "-test-/string"
 
 class Test_StringCStr < Test::Unit::TestCase
-  Bug4319 = '[ruby-dev:43094]'
+  Bug4319 = '[ruby-dev:43094]'.freeze
 
   def test_embed
     s = Bug::String.new("abcdef")
@@ -52,7 +52,7 @@ class Test_StringCStr < Test::Unit::TestCase
     assert_equal true, Bug::String.cstr_embedded?(str)
   end
 
-  WCHARS = [Encoding::UTF_16BE, Encoding::UTF_16LE, Encoding::UTF_32BE, Encoding::UTF_32LE]
+  WCHARS = [Encoding::UTF_16BE, Encoding::UTF_16LE, Encoding::UTF_32BE, Encoding::UTF_32LE].freeze
 
   def test_wchar_embed
     WCHARS.each do |enc|

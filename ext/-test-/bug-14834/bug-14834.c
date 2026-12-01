@@ -12,6 +12,9 @@ extern NOINLINE(void Init_bug_14834(void));
 void
 Init_bug_14834(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE q = rb_define_module("Bug");
     rb_define_module_function(q, "bug_14834", f, 0);
 }

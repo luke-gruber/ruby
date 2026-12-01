@@ -108,7 +108,7 @@ class Delegator < BasicObject
     r
   end
 
-  KERNEL_RESPOND_TO = ::Kernel.instance_method(:respond_to?) # :nodoc:
+  KERNEL_RESPOND_TO = ::Kernel.instance_method(:respond_to?).freeze # :nodoc:
   private_constant :KERNEL_RESPOND_TO
 
   # Handle BasicObject instances
@@ -240,7 +240,7 @@ class Delegator < BasicObject
     super()
   end
 
-  @delegator_api = self.public_instance_methods
+  @delegator_api = self.public_instance_methods.freeze
   def self.public_api # :nodoc:
     @delegator_api
   end
@@ -388,6 +388,7 @@ end
 #   end
 #
 def DelegateClass(superclass, &block)
+  shareable = defined?(Ractor.shareable_proc) ? ->(pr) { Ractor.shareable_proc(self: nil, &pr) } : ->(pr) { pr }
   klass = Class.new(Delegator)
   ignores = [*::Delegator.public_api, :to_s, :inspect, :=~, :!~, :===]
   protected_instance_methods = superclass.protected_instance_methods
@@ -439,27 +440,27 @@ def DelegateClass(superclass, &block)
     protected(*protected_instance_methods)
   end
 
-  klass.define_singleton_method :public_instance_methods do |all=true|
+  klass.define_singleton_method :public_instance_methods, &shareable.(proc do |all=true|
     super(all) | superclass.public_instance_methods
-  end
-  klass.define_singleton_method :protected_instance_methods do |all=true|
+  end)
+  klass.define_singleton_method :protected_instance_methods, &shareable.(proc do |all=true|
     super(all) | superclass.protected_instance_methods
-  end
-  klass.define_singleton_method :instance_methods do |all=true|
+  end)
+  klass.define_singleton_method :instance_methods, &shareable.(proc do |all=true|
     super(all) | superclass.instance_methods
-  end
-  klass.define_singleton_method :public_instance_method do |name|
+  end)
+  klass.define_singleton_method :public_instance_method, &shareable.(proc do |name|
     super(name)
   rescue NameError
     raise unless self.public_instance_methods.include?(name)
     superclass.public_instance_method(name)
-  end
-  klass.define_singleton_method :instance_method do |name|
+  end)
+  klass.define_singleton_method :instance_method, &shareable.(proc do |name|
     super(name)
   rescue NameError
     raise unless self.instance_methods.include?(name)
     superclass.instance_method(name)
-  end
+  end)
   klass.module_eval(&block) if block
   return klass
 end

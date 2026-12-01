@@ -39,6 +39,9 @@ usr_value(VALUE self)
 void
 Init_usr(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mMarshal = rb_define_module_under(rb_define_module("Bug"), "Marshal");
     VALUE newclass = rb_define_class_under(mMarshal, "UsrMarshal", rb_cObject);
 

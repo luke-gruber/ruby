@@ -139,6 +139,7 @@ class VariableNameCheckTest < Test::Unit::TestCase
   end
 
   def test_exclude_duplicates_with_same_name
+    omit "defines a method on the test class from non-main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     error = assert_raise(NameError) do
       eval(<<~RUBY, binding, __FILE__, __LINE__)
         bar = 1

@@ -11,6 +11,7 @@ class NameErrorExtensionTest < Test::Unit::TestCase
   end
 
   def setup
+    omit "DidYouMean.correct_error from non-main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     @original_spell_checker = DidYouMean.spell_checkers['NameError']
     DidYouMean.correct_error(NameError, TestSpellChecker)
 
@@ -18,7 +19,7 @@ class NameErrorExtensionTest < Test::Unit::TestCase
   end
 
   def teardown
-    DidYouMean.correct_error(NameError, @original_spell_checker)
+    DidYouMean.correct_error(NameError, @original_spell_checker) if defined?(@original_spell_checker)
   end
 
   def test_message

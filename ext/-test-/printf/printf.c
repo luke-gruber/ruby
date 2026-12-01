@@ -119,6 +119,9 @@ snprintf_count(VALUE self, VALUE str)
 void
 Init_printf(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE m = rb_define_module_under(rb_define_module("Bug"), "Printf");
     rb_define_singleton_method(m, "s", printf_test_s, 1);
     rb_define_singleton_method(m, "v", printf_test_v, 1);

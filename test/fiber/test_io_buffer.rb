@@ -37,7 +37,7 @@ class TestFiberIOBuffer < Test::Unit::TestCase
   end
 
   [:read, :write, :pread, :pwrite].each do |method|
-    define_method("test_native_#{method}_fallback_revalidates_range_after_scheduler_probe") do
+    define_method("test_native_#{method}_fallback_revalidates_range_after_scheduler_probe", &Ractor.make_shareable(proc do
       buffer = IO::Buffer.new(8)
       begin
         buffer.set_string("AAAABBBB")
@@ -68,7 +68,7 @@ class TestFiberIOBuffer < Test::Unit::TestCase
       ensure
         buffer.free
       end
-    end
+    end))
   end
 
   def test_native_fallback_revalidates_view_after_scheduler_probe

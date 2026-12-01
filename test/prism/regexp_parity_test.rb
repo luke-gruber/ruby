@@ -15,7 +15,7 @@ module Ruby::Prism
   class RegexpParityTest < TestCase
     # Regular expressions whose escapes and characters depend on the encoding of
     # the source, so they are compared in every encoding that is tested.
-    ENCODING_CASES = [
+    ENCODING_CASES = shareable([
       "/a/", "/ą/", "//",
 
       # Escapes that stand for bytes or code points, and pairs of them.
@@ -75,7 +75,7 @@ module Ruby::Prism
       # Strings in UTF-8 joined into a regular expression, which is binary in a
       # US-ASCII source.
       "/a\#{\"\\u3042\"}(/", "/\#{\"\\u3042\"}\\u3042/", "/\#{\"\\u3042\"}\\p{Hiragana}/", "/\#{\"\\u3042\"}\\xE3\\x81\\x82/"
-    ].freeze
+    ])
 
     # Regular expressions whose errors are in their pattern, which are compared
     # in fewer encodings since the pattern is parsed the same way in each.

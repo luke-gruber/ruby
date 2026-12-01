@@ -171,8 +171,8 @@ class TestDelegateClass < Test::Unit::TestCase
   end
 
   class ClassWithInvalidName
-    define_method(:" ") { :space }
-    define_method(:"\t") { :tab }
+    define_method(:" ", &Ractor.make_shareable(proc { :space }))
+    define_method(:"\t", &Ractor.make_shareable(proc { :tab }))
     protected :"\t"
   end
 
@@ -355,6 +355,7 @@ class TestDelegateClass < Test::Unit::TestCase
       end
     end
     DC = dc.new(new)
+    Ractor.make_shareable([SD, DC]) if defined?(Ractor.make_shareable)
   end
 
   def test_method_in_simple_delegator

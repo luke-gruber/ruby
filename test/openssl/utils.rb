@@ -20,9 +20,11 @@ module OpenSSL::TestUtils
     end
 
     def read_file(category, name)
+      path = File.join(__dir__, "fixtures", category, name + ".pem")
+      # Module instance variables can't be set from a non-main Ractor.
+      return File.read(path) if defined?(Ractor.main) && Ractor.current != Ractor.main
       @file_cache ||= {}
-      @file_cache[[category, name]] ||=
-        File.read(File.join(__dir__, "fixtures", category, name + ".pem"))
+      @file_cache[[category, name]] ||= File.read(path)
     end
   end
 

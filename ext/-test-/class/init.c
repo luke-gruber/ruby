@@ -5,6 +5,9 @@
 void
 Init_class(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mBug = rb_define_module("Bug");
     VALUE mod = rb_define_module_under(mBug, "Class");
     rb_define_class_under(mod, "TestClassDefinedInC", rb_cObject);

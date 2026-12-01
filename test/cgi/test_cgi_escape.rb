@@ -264,17 +264,17 @@ class CGIEscapeTest < Test::Unit::TestCase
 
   Encoding.list.each do |enc|
     begin
-      escaped = "&#39;&amp;&quot;&gt;&lt;".encode(enc)
-      unescaped = "'&\"><".encode(enc)
+      escaped = "&#39;&amp;&quot;&gt;&lt;".encode(enc).freeze
+      unescaped = "'&\"><".encode(enc).freeze
     rescue Encoding::ConverterNotFoundError
       next
     else
-      define_method("test_cgi_escapeHTML:#{enc.name}") do
+      define_method("test_cgi_escapeHTML:#{enc.name}", &Ractor.make_shareable(proc do
         assert_equal(escaped, CGI.escapeHTML(unescaped))
-      end
-      define_method("test_cgi_unescapeHTML:#{enc.name}") do
+      end))
+      define_method("test_cgi_unescapeHTML:#{enc.name}", &Ractor.make_shareable(proc do
         assert_equal(unescaped, CGI.unescapeHTML(escaped))
-      end
+      end))
     end
   end
 
@@ -282,16 +282,16 @@ class CGIEscapeTest < Test::Unit::TestCase
     next unless enc.ascii_compatible?
     begin
       escaped = "%25+%2B"
-      unescaped = "% +".encode(enc)
+      unescaped = "% +".encode(enc).freeze
     rescue Encoding::ConverterNotFoundError
       next
     else
-      define_method("test_cgi_escape:#{enc.name}") do
+      define_method("test_cgi_escape:#{enc.name}", &Ractor.make_shareable(proc do
         assert_equal(escaped, CGI.escape(unescaped))
-      end
-      define_method("test_cgi_unescape:#{enc.name}") do
+      end))
+      define_method("test_cgi_unescape:#{enc.name}", &Ractor.make_shareable(proc do
         assert_equal(unescaped, CGI.unescape(escaped, enc))
-      end
+      end))
     end
   end
 
@@ -369,6 +369,7 @@ end
 
 class CGIEscapePureRubyTest < Test::Unit::TestCase
   def setup
+    omit "modifies CGI::EscapeExt from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     CGI::EscapeExt.module_eval do
       alias _escapeHTML escapeHTML
       remove_method :escapeHTML

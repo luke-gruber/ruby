@@ -107,9 +107,11 @@ config["bindir"] = abs_archdir
 env = {
   # Test with the smallest possible machine stack sizes.
   # These values are clamped to machine-dependent minimum values in vm_core.h
-  'RUBY_THREAD_MACHINE_STACK_SIZE' => '1',
   'RUBY_FIBER_MACHINE_STACK_SIZE' => '1',
 }
+# RUBY_TESTS_WITH_RACTORS runs every test method on a non-main thread
+# instead of the main thread with its larger stack.
+env['RUBY_THREAD_MACHINE_STACK_SIZE'] = '1' if ENV["RUBY_TESTS_WITH_RACTORS"].to_i == 0
 
 runner = File.join(abs_archdir, "exe/#{install_name}")
 runner = nil unless File.exist?(runner)

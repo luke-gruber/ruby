@@ -50,6 +50,7 @@ module Psych
       end
 
       def test_struct_const
+        omit "defines constants on Struct from non-main Ractor" unless main_ractor?
         foo = Struct.new("Foo", :bar)
         assert_cycle foo.new('bar')
         Struct.instance_eval { remove_const(:Foo) }

@@ -40,6 +40,14 @@ module Gem::BUNDLED_GEMS # :nodoc:
 
   WARNED = {}                   # unfrozen
 
+  def self.warned
+    if defined?(::Ractor.main?) && !::Ractor.main?
+      ::Ractor.current[:__bundled_gems_warned__] ||= {}
+    else
+      WARNED
+    end
+  end
+
   conf = ::RbConfig::CONFIG
   LIBDIR = (conf["rubylibdir"] + "/").freeze
   ARCHDIR = (conf["rubyarchdir"] + "/").freeze
@@ -177,8 +185,8 @@ module Gem::BUNDLED_GEMS # :nodoc:
       end
     end
 
-    return if WARNED[name]
-    WARNED[name] = true
+    return if warned[name]
+    warned[name] = true
 
     level = RUBY_VERSION < SINCE[name] ? :warning : :error
 
@@ -300,7 +308,7 @@ class LoadError
     return super unless path
 
     name = path.tr("/", "-")
-    if !defined?(Bundler) && Gem::BUNDLED_GEMS::SINCE[name] && !Gem::BUNDLED_GEMS::WARNED[name]
+    if !defined?(Bundler) && Gem::BUNDLED_GEMS::SINCE[name] && !Gem::BUNDLED_GEMS.warned[name]
       warn name + Gem::BUNDLED_GEMS.build_message(name, :error), uplevel: Gem::BUNDLED_GEMS.uplevel
     end
     super

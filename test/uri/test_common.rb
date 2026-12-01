@@ -29,7 +29,12 @@ class URI::TestCommon < Test::Unit::TestCase
     end
   end
 
+  def main_ractor?
+    !defined?(Ractor.main) || Ractor.current == Ractor.main
+  end
+
   def test_parser_switch
+    omit "modifies URI from non-main Ractor" unless main_ractor?
     assert_equal(URI::Parser, URI::RFC3986_Parser)
     assert_equal(URI::PARSER, URI::RFC3986_PARSER)
     refute defined?(URI::REGEXP)
@@ -51,7 +56,7 @@ class URI::TestCommon < Test::Unit::TestCase
     refute defined?(URI::REGEXP)
     refute defined?(URI::PATTERN)
   ensure
-    URI.parser = URI::RFC3986_PARSER
+    URI.parser = URI::RFC3986_PARSER if main_ractor?
   end
 
   def test_extract
@@ -85,6 +90,7 @@ class URI::TestCommon < Test::Unit::TestCase
   DEFAULT_SCHEMES = ["FILE", "FTP", "HTTP", "HTTPS", "LDAP", "LDAPS", "MAILTO", "WS", "WSS"].sort.freeze
 
   def test_register_scheme
+    omit "modifies URI from non-main Ractor" unless main_ractor?
     assert_equal(DEFAULT_SCHEMES, URI.scheme_list.keys.sort)
 
     foobar = Class.new(URI::Generic)
@@ -100,6 +106,7 @@ class URI::TestCommon < Test::Unit::TestCase
   end
 
   def test_register_scheme_lowercase
+    omit "modifies URI from non-main Ractor" unless main_ractor?
     assert_equal(DEFAULT_SCHEMES, URI.scheme_list.keys.sort)
 
     foobar = Class.new(URI::Generic)
@@ -115,6 +122,7 @@ class URI::TestCommon < Test::Unit::TestCase
   end
 
   def test_register_scheme_with_symbols
+    omit "modifies URI from non-main Ractor" unless main_ractor?
     # Valid schemes from https://www.iana.org/assignments/uri-schemes/uri-schemes.xhtml
     list = []
     %w[ms-search microsoft.windows.camera coaps+ws].each {|name|
@@ -126,7 +134,7 @@ class URI::TestCommon < Test::Unit::TestCase
     end
   ensure
     schemes = URI.const_get(:Schemes)
-    list.each do |scheme, |
+    list&.each do |scheme, |
       schemes.send(:remove_const, schemes.escape(scheme))
     end
   end

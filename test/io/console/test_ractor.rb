@@ -3,10 +3,11 @@ require 'test/unit'
 require 'rbconfig'
 
 class TestIOConsoleInRactor < Test::Unit::TestCase
+  ext = "/io/console.#{RbConfig::CONFIG['DLEXT']}"
+  EXT_PATH = ($".find {|path| path.end_with?(ext)} || "io/console").freeze
+
   def test_ractor
-    ext = "/io/console.#{RbConfig::CONFIG['DLEXT']}"
-    path = $".find {|path| path.end_with?(ext)} || "io/console"
-    assert_in_out_err(%W[-r#{path}], "#{<<~"begin;"}\n#{<<~'end;'}", ["true"], [])
+    assert_in_out_err(%W[-r#{EXT_PATH}], "#{<<~"begin;"}\n#{<<~'end;'}", ["true"], [])
     begin;
       class Ractor
         alias value take

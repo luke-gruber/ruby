@@ -157,6 +157,9 @@ unp_fe(VALUE self, VALUE test)
 void
 Init_foreach(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE bug = rb_define_module("Bug");
     rb_define_singleton_method(bug, "unp_st_foreach_check", unp_fec, 1);
     rb_define_singleton_method(bug, "unp_st_foreach", unp_fe, 1);

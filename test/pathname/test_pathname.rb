@@ -10,6 +10,7 @@ require 'tmpdir'
 class TestPathname < Test::Unit::TestCase
   def self.define_assertion(name, linenum, &block)
     name = "test_#{name}_#{linenum}"
+    block = Ractor.make_shareable(block) if defined?(Ractor.make_shareable)
     define_method(name, &block)
   end
 
@@ -22,6 +23,7 @@ class TestPathname < Test::Unit::TestCase
   end
 
   def self.defassert(name, result, *args)
+    Ractor.make_shareable([result, args]) if defined?(Ractor.make_shareable)
     define_assertion(name, get_linenum) {
       mesg = "#{name}(#{args.map {|a| a.inspect }.join(', ')})"
       assert_nothing_raised(mesg) {
@@ -31,6 +33,7 @@ class TestPathname < Test::Unit::TestCase
   end
 
   def self.defassert_raise(name, exc, *args)
+    Ractor.make_shareable(args) if defined?(Ractor.make_shareable)
     define_assertion(name, get_linenum) {
       message = "#{name}(#{args.map {|a| a.inspect }.join(', ')})"
       assert_raise(exc, message) { self.send(name, *args) }

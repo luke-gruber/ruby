@@ -7,7 +7,8 @@ module Ruby::Prism
   # invalid memory access.
   class FuzzerTest < TestCase
     def self.snippet(name, source)
-      define_method(:"test_fuzzer_#{name}") { Ruby::Prism.profile(source) }
+      frozen_source = -source
+      define_method(:"test_fuzzer_#{name}") { Ruby::Prism.profile(frozen_source) }
     end
 
     snippet "incomplete global variable", "$"

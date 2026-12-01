@@ -29,7 +29,7 @@ module Test_Symbol
       assert_not_pinneddown(name, msg)
     end
 
-    Feature5072 = '[ruby-core:38367]'
+    Feature5072 = '[ruby-core:38367]'.freeze
 
     def test_module_const_get
       cl = Class.new
@@ -121,7 +121,7 @@ module Test_Symbol
       assert_raise_with_message(NoMethodError, /#{s}/) {m.call}
     end
 
-    Feature5079 = '[ruby-core:38404]'
+    Feature5079 = '[ruby-core:38404]'.freeze
 
     def test_undefined_instance_variable
       feature5079 = Feature5079
@@ -162,7 +162,7 @@ module Test_Symbol
       assert_not_interned_error(c, :singleton_method, s, feature5079)
     end
 
-    Feature5089 = '[ruby-core:38447]'
+    Feature5089 = '[ruby-core:38447]'.freeze
     def test_const_missing
       feature5089 = Feature5089
       c = Class.new do
@@ -198,7 +198,7 @@ module Test_Symbol
       assert_not_interned_error(c, :untrace_var, s, feature5089)
     end
 
-    Feature5112 = '[ruby-core:38576]'
+    Feature5112 = '[ruby-core:38576]'.freeze
 
     def test_public_send
       name = noninterned_name

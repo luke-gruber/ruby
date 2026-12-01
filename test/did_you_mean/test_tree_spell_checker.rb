@@ -5,8 +5,8 @@ require "yaml"
 require_relative "./helper"
 
 class TreeSpellCheckerTest < Test::Unit::TestCase
-  MINI_DIRECTORIES = YAML.load_file(File.expand_path("fixtures/mini_dir.yml", __dir__))
-  RSPEC_DIRECTORIES = YAML.load_file(File.expand_path("fixtures/rspec_dir.yml", __dir__))
+  MINI_DIRECTORIES = YAML.load_file(File.expand_path("fixtures/mini_dir.yml", __dir__), freeze: true)
+  RSPEC_DIRECTORIES = YAML.load_file(File.expand_path("fixtures/rspec_dir.yml", __dir__), freeze: true)
 
   def setup
     @dictionary =

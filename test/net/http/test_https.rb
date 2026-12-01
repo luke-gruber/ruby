@@ -16,29 +16,41 @@ class TestNetHTTPS < Test::Unit::TestCase
     File.read(File.expand_path("../fixtures/#{key}", __dir__))
   end
 
-  HOST = 'localhost'
-  HOST_IP = '127.0.0.1'
-  CA_CERT = OpenSSL::X509::Certificate.new(read_fixture("cacert.pem"))
-  SERVER_KEY = OpenSSL::PKey.read(read_fixture("server.key"))
-  SERVER_CERT = OpenSSL::X509::Certificate.new(read_fixture("server.crt"))
-  TEST_STORE = OpenSSL::X509::Store.new.tap {|s| s.add_cert(CA_CERT) }
+  HOST = 'localhost'.freeze
+  HOST_IP = '127.0.0.1'.freeze
 
-  CONFIG = {
+  # OpenSSL objects can't be shared with the non-main Ractor a test may run in.
+  def ca_cert
+    OpenSSL::X509::Certificate.new(self.class.read_fixture("cacert.pem"))
+  end
+  def server_key
+    OpenSSL::PKey.read(self.class.read_fixture("server.key"))
+  end
+  def server_cert
+    OpenSSL::X509::Certificate.new(self.class.read_fixture("server.crt"))
+  end
+  def test_store
+    OpenSSL::X509::Store.new.tap {|s| s.add_cert(ca_cert) }
+  end
+
+  def extra_config
+    { 'ssl_certificate' => server_cert, 'ssl_private_key' => server_key }
+  end
+
+  CONFIG = TestNetHTTPUtils.shareable({
     'host' => HOST,
     'proxy_host' => nil,
     'proxy_port' => nil,
     'ssl_enable' => true,
-    'ssl_certificate' => SERVER_CERT,
-    'ssl_private_key' => SERVER_KEY,
-  }
+  })
 
   def test_get
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
     http.request_get("/") {|res|
-      assert_equal($test_net_http_data, res.body)
-      assert_equal(SERVER_CERT.to_der, http.peer_cert.to_der)
+      assert_equal(TestNetHTTPUtils::TEST_DATA, res.body)
+      assert_equal(server_cert.to_der, http.peer_cert.to_der)
     }
   end
 
@@ -46,10 +58,10 @@ class TestNetHTTPS < Test::Unit::TestCase
     http = Net::HTTP.new(HOST, config("port"))
     http.ipaddr = config('host')
     http.use_ssl = true
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
     http.request_get("/") {|res|
-      assert_equal($test_net_http_data, res.body)
-      assert_equal(SERVER_CERT.to_der, http.peer_cert.to_der)
+      assert_equal(TestNetHTTPUtils::TEST_DATA, res.body)
+      assert_equal(server_cert.to_der, http.peer_cert.to_der)
     }
   end
 
@@ -61,7 +73,7 @@ class TestNetHTTPS < Test::Unit::TestCase
         http = proxy.new("foo.example.org", 8000)
         http.ipaddr = "192.0.2.1"
         http.use_ssl = true
-        http.cert_store = TEST_STORE
+        http.cert_store = test_store
         begin
           http.start
         rescue EOFError
@@ -92,7 +104,7 @@ class TestNetHTTPS < Test::Unit::TestCase
       http = Net::HTTP.new("invalidservername", config("port"))
       http.ipaddr = config('host')
       http.use_ssl = true
-      http.cert_store = TEST_STORE
+      http.cert_store = test_store
       @log_tester = lambda {|_| }
       assert_raise(OpenSSL::SSL::SSLError){ http.start }
     end
@@ -101,7 +113,7 @@ class TestNetHTTPS < Test::Unit::TestCase
   def test_post
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
     data = config('ssl_private_key').to_der
     http.request_post("/", data, {'content-type' => 'application/x-www-form-urlencoded'}) {|res|
       assert_equal(data, res.body)
@@ -111,7 +123,7 @@ class TestNetHTTPS < Test::Unit::TestCase
   def test_session_reuse
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
 
     if OpenSSL::OPENSSL_LIBRARY_VERSION =~ /LibreSSL (\d+\.\d+)/ && $1.to_f > 3.19
       # LibreSSL 3.2 defaults to TLSv1.3 in server and client, which doesn't currently
@@ -130,14 +142,14 @@ class TestNetHTTPS < Test::Unit::TestCase
     http.start
     session_reused = http.instance_variable_get(:@socket).io.session_reused?
     assert_true session_reused unless session_reused.nil? # can not detect re-use under JRuby
-    assert_equal $test_net_http_data, http.get("/").body
+    assert_equal TestNetHTTPUtils::TEST_DATA, http.get("/").body
     http.finish
   end
 
   def test_session_reuse_but_expire
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
 
     http.ssl_timeout = 1
     http.start
@@ -169,7 +181,7 @@ class TestNetHTTPS < Test::Unit::TestCase
     http.use_ssl = true
     http.verify_mode = OpenSSL::SSL::VERIFY_NONE
     http.request_get("/") {|res|
-      assert_equal($test_net_http_data, res.body)
+      assert_equal(TestNetHTTPUtils::TEST_DATA, res.body)
     }
   end
 
@@ -178,7 +190,7 @@ class TestNetHTTPS < Test::Unit::TestCase
       http = Net::HTTP.new('invalidservername', config('port'))
       http.ipaddr = config('host')
       http.use_ssl = true
-      http.cert_store = TEST_STORE
+      http.cert_store = test_store
       http.verify_hostname = false
       assert_nothing_raised { http.start }
     ensure
@@ -191,7 +203,7 @@ class TestNetHTTPS < Test::Unit::TestCase
       http = Net::HTTP.new('invalidservername', config('port'))
       http.ipaddr = config('host')
       http.use_ssl = true
-      http.cert_store = TEST_STORE
+      http.cert_store = test_store
       http.verify_hostname = true
       @log_tester = lambda { |_| }
       assert_raise(OpenSSL::SSL::SSLError) { http.start }
@@ -210,16 +222,16 @@ class TestNetHTTPS < Test::Unit::TestCase
   def test_verify_callback
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
     certs = []
     http.verify_callback = Proc.new {|preverify_ok, store_ctx|
       certs << store_ctx.current_cert
       preverify_ok
     }
     http.request_get("/") {|res|
-      assert_equal($test_net_http_data, res.body)
+      assert_equal(TestNetHTTPUtils::TEST_DATA, res.body)
     }
-    assert_equal(SERVER_CERT.to_der, certs.last.to_der)
+    assert_equal(server_cert.to_der, certs.last.to_der)
   end
 
   def test_timeout_during_SSL_handshake
@@ -247,9 +259,9 @@ class TestNetHTTPS < Test::Unit::TestCase
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
     http.min_version = :TLS1
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
     http.request_get("/") {|res|
-      assert_equal($test_net_http_data, res.body)
+      assert_equal(TestNetHTTPUtils::TEST_DATA, res.body)
     }
   end
 
@@ -257,7 +269,7 @@ class TestNetHTTPS < Test::Unit::TestCase
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
     http.max_version = :SSL2
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
     @log_tester = lambda {|_| }
     ex = assert_raise(OpenSSL::SSL::SSLError){
       http.request_get("/") {|res| }
@@ -268,11 +280,11 @@ class TestNetHTTPS < Test::Unit::TestCase
 
   def test_ractor
     assert_ractor(<<~RUBY, require: 'net/https')
-      expected = #{$test_net_http_data.dump}.b
+      expected = #{TestNetHTTPUtils::TEST_DATA.dump}.b
       ret = Ractor.new {
         host = #{HOST.dump}
         port = #{config('port')}
-        ca_cert_pem = #{CA_CERT.to_pem.dump}
+        ca_cert_pem = #{ca_cert.to_pem.dump}
         cert_store = OpenSSL::X509::Store.new.tap { |s|
           s.add_cert(OpenSSL::X509::Certificate.new(ca_cert_pem))
         }
@@ -293,27 +305,39 @@ class TestNetHTTPSIdentityVerifyFailure < Test::Unit::TestCase
     File.read(File.expand_path("../fixtures/#{key}", __dir__))
   end
 
-  HOST = 'localhost'
-  HOST_IP = '127.0.0.1'
-  CA_CERT = OpenSSL::X509::Certificate.new(read_fixture("cacert.pem"))
-  SERVER_KEY = OpenSSL::PKey.read(read_fixture("server.key"))
-  SERVER_CERT = OpenSSL::X509::Certificate.new(read_fixture("server.crt"))
-  TEST_STORE = OpenSSL::X509::Store.new.tap {|s| s.add_cert(CA_CERT) }
+  HOST = 'localhost'.freeze
+  HOST_IP = '127.0.0.1'.freeze
 
-  CONFIG = {
+  # OpenSSL objects can't be shared with the non-main Ractor a test may run in.
+  def ca_cert
+    OpenSSL::X509::Certificate.new(self.class.read_fixture("cacert.pem"))
+  end
+  def server_key
+    OpenSSL::PKey.read(self.class.read_fixture("server.key"))
+  end
+  def server_cert
+    OpenSSL::X509::Certificate.new(self.class.read_fixture("server.crt"))
+  end
+  def test_store
+    OpenSSL::X509::Store.new.tap {|s| s.add_cert(ca_cert) }
+  end
+
+  def extra_config
+    { 'ssl_certificate' => server_cert, 'ssl_private_key' => server_key }
+  end
+
+  CONFIG = TestNetHTTPUtils.shareable({
     'host' => HOST_IP,
     'proxy_host' => nil,
     'proxy_port' => nil,
     'ssl_enable' => true,
-    'ssl_certificate' => SERVER_CERT,
-    'ssl_private_key' => SERVER_KEY,
-  }
+  })
 
   def test_identity_verify_failure
     # the certificate's subject has CN=localhost
     http = Net::HTTP.new(HOST_IP, config("port"))
     http.use_ssl = true
-    http.cert_store = TEST_STORE
+    http.cert_store = test_store
     @log_tester = lambda {|_| }
     ex = assert_raise(OpenSSL::SSL::SSLError){
       http.request_get("/") {|res| }

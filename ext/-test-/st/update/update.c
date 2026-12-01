@@ -29,6 +29,9 @@ test_st_update(VALUE self, VALUE key)
 void
 Init_update(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE st = rb_define_class_under(rb_define_module("Bug"), "StTable", rb_cHash);
     rb_define_method(st, "st_update", test_st_update, 1);
 }

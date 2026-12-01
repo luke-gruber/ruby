@@ -46,5 +46,8 @@ loop_dlsym(VALUE self, VALUE name)
 void
 Init_infinite_loop_dlsym(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     rb_define_method(rb_cThread, "__infinite_loop_dlsym__", loop_dlsym, 1);
 }

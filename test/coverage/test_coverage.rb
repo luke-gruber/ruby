@@ -15,6 +15,7 @@ class TestCoverage < Test::Unit::TestCase
     ARGV << "-W:no-experimental"
     ARGV << "--parser=prism"
   end
+  ARGV.each(&:freeze).freeze
 
   def test_result_without_start
     assert_in_out_err(ARGV, <<-"end;", [], /coverage measurement is not enabled/)
@@ -378,6 +379,7 @@ class TestCoverage < Test::Unit::TestCase
   end
 
   def test_coverage_supported
+    omit "Coverage is not Ractor-safe" if defined?(Ractor.main?) && !Ractor.main?
     assert Coverage.supported?(:lines)
     assert Coverage.supported?(:oneshot_lines)
     assert Coverage.supported?(:branches)
@@ -1025,6 +1027,7 @@ class TestCoverage < Test::Unit::TestCase
   end
 
   def test_line_stub
+    omit "Coverage is not Ractor-safe" if defined?(Ractor.main?) && !Ractor.main?
     Dir.mktmpdir {|tmp|
       Dir.chdir(tmp) {
         File.open("test.rb", "w") do |f|

@@ -88,13 +88,14 @@ class MethodNameCheckTest < Test::Unit::TestCase
   end
 
   def test_does_not_exclude_custom_methods_on_nil
+    omit "modifies NilClass from non-main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     def nil.empty?
     end
 
     error = assert_raise(NoMethodError){ nil.empty }
     assert_correction :empty?, error.corrections
   ensure
-    NilClass.class_eval { undef empty? }
+    NilClass.class_eval { undef empty? } if nil.respond_to?(:empty?)
   end
 
   def test_does_not_append_suggestions_twice

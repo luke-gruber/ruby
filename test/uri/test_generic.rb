@@ -969,6 +969,7 @@ class URI::TestGeneric < Test::Unit::TestCase
   end
 
   def test_find_proxy_no_proxy
+    omit "modifies IPSocket from non-main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     getaddress = IPSocket.method(:getaddress)
     example_address = nil
     IPSocket.singleton_class.class_eval do
@@ -1003,7 +1004,7 @@ class URI::TestGeneric < Test::Unit::TestCase
       assert_nil(URI("http://www.example.org/").find_proxy(env))
     }
   ensure
-    IPSocket.singleton_class.class_eval do
+    getaddress and IPSocket.singleton_class.class_eval do
       undef getaddress
       define_method(:getaddress, getaddress)
     end

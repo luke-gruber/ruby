@@ -11,12 +11,12 @@ module Psych
       [Psych::Nodes::Sequence, :sequence?],
       [Psych::Nodes::Stream, :stream?],
     ].each do |klass, block|
-      define_method :"test_predicate_#{block}" do
+      define_method :"test_predicate_#{block}", &shareable_proc(proc do
         rb = Psych.parse_stream("---\n- foo: bar\n- &a !!str Anchored\n- *a")
         nodes = rb.grep(klass)
         assert_operator nodes.length, :>, 0
         assert_equal nodes, rb.find_all(&block)
-      end
+      end)
     end
 
     def test_parse_partial

@@ -13,10 +13,10 @@ module Psych
 
     class Foo; end
 
-    [1, 2.2, {}, [], "foo"].each do |obj|
-      define_method(:"test_basic_#{obj.class}") do
+    [1, 2.2, {}.freeze, [].freeze, "foo"].each do |obj|
+      define_method(:"test_basic_#{obj.class}", &shareable_proc(proc do
         assert_safe_cycle obj
-      end
+      end))
     end
 
     def test_raises_when_alias_found_if_alias_parsing_not_enabled

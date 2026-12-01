@@ -55,7 +55,7 @@ class TestIO_Console < Test::Unit::TestCase
     Errno.const_get(e) if Errno.const_defined?(e)
   }
   exceptions.compact!
-  FailedPathExceptions = (exceptions unless exceptions.empty?)
+  FailedPathExceptions = (exceptions.freeze unless exceptions.empty?)
 
   def test_failed_path
     File.open(IO::NULL) do |f|
@@ -87,11 +87,11 @@ class TestIO_Console < Test::Unit::TestCase
   end if TTY_MODE_STTY
 
   def test_tty?
-    tty = STDIN.tty?(:any)
+    tty = $stdin.tty?(:any)
     assert_include([true, false], tty)
-    assert_equal(tty, STDIN.tty?(:any, :any))
-    assert_equal(tty, STDIN.tty?(nil, :any))
-    assert_equal(STDIN.tty?, STDIN.tty?(nil))
+    assert_equal(tty, $stdin.tty?(:any, :any))
+    assert_equal(tty, $stdin.tty?(nil, :any))
+    assert_equal($stdin.tty?, $stdin.tty?(nil))
   end
 
   def test_isatty
@@ -114,7 +114,7 @@ end
 
 defined?(PTY) and defined?(IO.console) and \
 class TestIO_Console
-  Bug6116 = '[ruby-dev:45309]'
+  Bug6116 = '[ruby-dev:45309]'.freeze
 
   def test_raw
     helper {|m, s|

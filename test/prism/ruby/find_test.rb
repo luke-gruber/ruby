@@ -25,7 +25,12 @@ end
 module Ruby::Prism
   class FindTest < TestCase
     Fixtures = FindFixtures
-    FIXTURES_PATH = File.expand_path("find_fixtures.rb", __dir__)
+    FIXTURES_PATH = File.expand_path("find_fixtures.rb", __dir__).freeze
+
+    shareable([
+      Fixtures::Procs::SIMPLE_PROC, Fixtures::Procs::SIMPLE_LAMBDA, Fixtures::Procs::MULTI_LINE_LAMBDA,
+      Fixtures::Procs::DO_BLOCK_PROC, Fixtures::MultipleOnLine::A, Fixtures::MultipleOnLine::B
+    ])
 
     # === Method / UnboundMethod tests ===
 
@@ -94,6 +99,7 @@ module Ruby::Prism
     # === for loop test ===
 
     def test_for_loop_proc
+      omit "FOR_PROC is not shareable" unless main_ractor?
       node = Ruby::Prism.find(Fixtures::ForLoop::FOR_PROC)
       assert_instance_of ForNode, node
     end
@@ -194,6 +200,7 @@ module Ruby::Prism
     end
 
     def test_fallback_for_loop
+      omit "FOR_PROC is not shareable" unless main_ractor?
       node = NodeFind::LineProcFind.new.find(Fixtures::ForLoop::FOR_PROC)
       assert_instance_of ForNode, node
     end

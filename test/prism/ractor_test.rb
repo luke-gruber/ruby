@@ -62,6 +62,9 @@ module Ruby::Prism
     # Note that this must be done in a subprocess, otherwise it can mess up
     # CRuby's test suite.
     def with_ractor(*arguments, &block)
+      # Already running in a non-main Ractor, which cannot fork.
+      return ignore_warnings { Ractor.new(*arguments, &block) }.value.to_s unless main_ractor?
+
       IO.popen("-") do |reader|
         if reader
           reader.gets.chomp

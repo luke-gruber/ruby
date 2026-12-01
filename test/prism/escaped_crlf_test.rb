@@ -5,7 +5,7 @@ require_relative "test_helper"
 module Ruby::Prism
   # A control or meta escape applied to a line ending reads \r\n as one newline.
   class EscapedCRLFTest < TestCase
-    ESCAPES = { "\\c" => "\n", "\\C-" => "\n", "\\M-" => "\x8A".b, "\\M-\\C-" => "\x8A".b, "\\C-\\M-" => "\x8A".b }
+    ESCAPES = shareable({ "\\c" => "\n", "\\C-" => "\n", "\\M-" => "\x8A".b, "\\M-\\C-" => "\x8A".b, "\\C-\\M-" => "\x8A".b })
 
     def test_string
       ESCAPES.each do |escape, value|

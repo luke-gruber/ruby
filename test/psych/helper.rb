@@ -17,6 +17,19 @@ module Psych
     # True when psych was built with the experimental libfyaml backend
     # (--enable-libfyaml), which follows YAML 1.2 and formats output
     # differently from the default libyaml backend.
+    def self.main_ractor?
+      !defined?(Ractor.main) || Ractor.current == Ractor.main
+    end
+
+    def main_ractor?
+      self.class.main_ractor?
+    end
+
+    # Test methods may run in a non-main Ractor.
+    def self.shareable_proc(pr)
+      defined?(Ractor.make_shareable) ? Ractor.make_shareable(pr) : pr
+    end
+
     def libfyaml?
       defined?(Psych::BACKEND) && Psych::BACKEND == 'libfyaml'
     end

@@ -1,4 +1,7 @@
 #include "../json.h"
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+#include "ruby/ractor.h"
+#endif
 #include "../vendor/fast_float_parser.h"
 #include "../simd/simd.h"
 
@@ -2899,6 +2902,12 @@ void Init_parser(void)
 
     rb_global_variable(&CMinusInfinity);
     CMinusInfinity = rb_const_get(mJSON, rb_intern("MinusInfinity"));
+
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ractor_make_shareable(CNaN);
+    rb_ractor_make_shareable(CInfinity);
+    rb_ractor_make_shareable(CMinusInfinity);
+#endif
 
     rb_global_variable(&Encoding_UTF_8);
     Encoding_UTF_8 = rb_const_get(rb_path2class("Encoding"), rb_intern("UTF_8"));

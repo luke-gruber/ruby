@@ -90,6 +90,7 @@ module Ruby::Prism
     private
 
     def assert_bom(source)
+      omit "Ripper is not Ractor-safe" unless main_ractor?
       bommed = "\xEF\xBB\xBF#{source}"
       assert_equal Ripper.lex(bommed), Ruby::Prism.lex_compat(bommed).value
     end

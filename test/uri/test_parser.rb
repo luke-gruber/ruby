@@ -33,7 +33,12 @@ class URI::TestParser < Test::Unit::TestCase
     refute_same(u3, u2)
   end
 
+  def main_ractor?
+    !defined?(Ractor.main) || Ractor.current == Ractor.main
+  end
+
   def test_parse_rfc2396_parser
+    omit "modifies URI from non-main Ractor" unless main_ractor?
     URI.parser = URI::RFC2396_PARSER
 
     escaped = URI::REGEXP::PATTERN::ESCAPED
@@ -46,7 +51,7 @@ class URI::TestParser < Test::Unit::TestCase
     assert_equal(['http', nil, 'a', URI::HTTP.default_port, '/%uDCBA', nil, nil],
 		 uri_to_ary(u1))
   ensure
-    URI.parser = URI::DEFAULT_PARSER
+    URI.parser = URI::DEFAULT_PARSER if main_ractor?
   end
 
   def test_parse_query_pct_encoded

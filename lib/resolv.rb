@@ -40,43 +40,53 @@ class Resolv
   ##
   # Looks up the first IP address for +name+.
 
+  # Ractors other than the main one can't use DefaultResolver, and keep their
+  # own.
+  def self.default_resolver # :nodoc:
+    if defined?(Ractor.store_if_absent) && !Ractor.main?
+      Ractor.store_if_absent(:resolv_default_resolver) { new }
+    else
+      DefaultResolver
+    end
+  end
+
   def self.getaddress(name)
-    DefaultResolver.getaddress(name)
+    default_resolver.getaddress(name)
   end
 
   ##
   # Looks up all IP address for +name+.
 
   def self.getaddresses(name)
-    DefaultResolver.getaddresses(name)
+    default_resolver.getaddresses(name)
   end
 
   ##
   # Iterates over all IP addresses for +name+.
 
   def self.each_address(name, &block)
-    DefaultResolver.each_address(name, &block)
+    default_resolver.each_address(name, &block)
   end
 
   ##
   # Looks up the hostname of +address+.
 
   def self.getname(address)
-    DefaultResolver.getname(address)
+    default_resolver.getname(address)
   end
 
   ##
   # Looks up all hostnames for +address+.
 
   def self.getnames(address)
-    DefaultResolver.getnames(address)
+    default_resolver.getnames(address)
   end
 
   ##
   # Iterates over all hostnames for +address+.
 
   def self.each_name(address, &proc)
-    DefaultResolver.each_name(address, &proc)
+    default_resolver.each_name(address, &proc)
   end
 
   ##
@@ -2305,6 +2315,8 @@ class Resolv
           return self.new(template)
         end
       end
+
+      Ractor.make_shareable(ClassHash) if defined?(Ractor.make_shareable) # :nodoc:
     end
 
     ##
@@ -3419,9 +3431,9 @@ class Resolv
     # Default mDNS addresses
 
     Addresses = [
-      [AddressV4, Port],
-      [AddressV6, Port],
-    ]
+      [AddressV4, Port].freeze,
+      [AddressV6, Port].freeze,
+    ].freeze
 
     ##
     # Creates a new one-shot Multicast DNS (mDNS) resolver.

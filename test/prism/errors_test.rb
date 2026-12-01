@@ -6,13 +6,13 @@ require_relative "test_helper"
 
 module Ruby::Prism
   class ErrorsTest < TestCase
-    base = File.expand_path("errors", __dir__)
-    filepaths = Dir[ENV.fetch("FOCUS", "**/*.txt"), base: base]
+    base = File.expand_path("errors", __dir__).freeze
+    filepaths = Dir[ENV.fetch("FOCUS", "**/*.txt"), base: base].map(&:freeze)
 
-    PARSE_Y_EXCLUDES = [
+    PARSE_Y_EXCLUDES = shareable([
       # https://bugs.ruby-lang.org/issues/20409
       "#{base}/4.1/end_block_exit.txt"
-    ]
+    ])
 
     filepaths.each do |filepath|
       ruby_versions_for(filepath).each do |version|

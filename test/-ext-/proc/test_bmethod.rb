@@ -19,6 +19,10 @@ class Test_Proc::TestBMethod
     define_method(:receiver, Bug::Proc.make_call_receiver(nil))
   end
 
+  def setup
+    omit "C-defined Procs cannot be made shareable" if defined?(Ractor.main?) && !Ractor.main?
+  end
+
   def test_super_in_bmethod
     obj = Bound.new
     assert_equal([1, 42], obj.foo(1))

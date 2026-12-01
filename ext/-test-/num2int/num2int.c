@@ -132,6 +132,9 @@ test_out_of_long(VALUE obj, VALUE num)
 void
 Init_num2int(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mNum2int = rb_define_module("Num2int");
 
     rb_define_module_function(mNum2int, "NUM2SHORT", test_num2short, 1);

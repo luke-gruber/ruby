@@ -3,11 +3,15 @@ module DifferentOFS
   module WithDifferentOFS
     def setup
       super
+      if defined?(Ractor.main) && Ractor.current != Ractor.main
+        omit "$, is not accessible from non-main Ractor"
+      end
       verbose, $VERBOSE = $VERBOSE, nil
       @ofs, $, = $,, "-"
       $VERBOSE = verbose
     end
     def teardown
+      return super unless defined?(@ofs)
       verbose, $VERBOSE = $VERBOSE, nil
       $, = @ofs
       $VERBOSE = verbose

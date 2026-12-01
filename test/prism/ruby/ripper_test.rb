@@ -7,6 +7,10 @@ require "ripper"
 
 module Ruby::Prism
   class RipperTest < TestCase
+    def setup
+      omit "Ripper is not Ractor-safe" unless main_ractor?
+    end
+
     # Skip these tests that Ripper is reporting the wrong results for.
     incorrect = [
       # Ripper incorrectly attributes the block to the keyword.

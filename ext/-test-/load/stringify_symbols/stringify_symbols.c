@@ -24,6 +24,9 @@ stringify_symbol(VALUE klass, VALUE fname, VALUE sname)
 void
 Init_stringify_symbols(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mod = rb_define_module("StringifySymbols");
     rb_define_singleton_method(mod, "stringify_symbol", stringify_symbol, 2);
 }

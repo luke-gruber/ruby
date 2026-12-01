@@ -5,6 +5,9 @@
 void
 Init_random(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE base = rb_const_get(rb_cRandom, rb_intern_const("Base"));
     VALUE mod = rb_define_module_under(rb_define_module("Bug"), "Random");
     TEST_INIT_FUNCS(init);

@@ -3,7 +3,7 @@ require 'test/unit'
 require "-test-/string"
 
 class Test_StringEncStrBufCat < Test::Unit::TestCase
-  Bug6509 = '[ruby-dev:45688]'
+  Bug6509 = '[ruby-dev:45688]'.freeze
 
   def test_unknown
     a8_str = "a\xBE".force_encoding(Encoding::ASCII_8BIT)

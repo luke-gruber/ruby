@@ -139,11 +139,13 @@ class Test_SPrintf < Test::Unit::TestCase
     #0x1000000000000000000000000000000000000000000000001
   ]
   VS.reverse!
+  VS.freeze
 
   FLAGS = [[nil, ' '], [nil, '#'], [nil, '+'], [nil, '-'], [nil, '0']]
 
-  def self.assertions_format_integer(format, type, **opts)
-    proc {
+  def self.assertions_format_integer(fmt, typ, **kw)
+    format, type, opts = Ractor.make_shareable([fmt, typ, kw])
+    Ractor.make_shareable(proc {
       VS.each {|v|
         begin
           r = Bug::Printf.(type, v, **opts)
@@ -153,7 +155,7 @@ class Test_SPrintf < Test::Unit::TestCase
           assert_equal([e, format], r, "rb_sprintf(#{format.dump}, #{v})")
         end
       }
-    }
+    })
   end
 
   AllPairs.each(%w[d],

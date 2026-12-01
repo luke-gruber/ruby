@@ -39,6 +39,9 @@ rsr_try_resolve_sname(VALUE klass)
 void
 Init_resolve_symbol_resolver(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     /*
      * Resolving symbols at the head of Init_ because it raises LoadError (in cases).
      * If the module and methods are defined before raising LoadError, retrying `require "this.so"` will

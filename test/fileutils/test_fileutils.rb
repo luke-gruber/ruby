@@ -12,7 +12,12 @@ require 'test/unit'
 class TestFileUtils < Test::Unit::TestCase
   include Test::Unit::FileAssertions
 
+  def main_ractor?
+    !defined?(Ractor.main) || Ractor.current == Ractor.main
+  end
+
   def assert_output_lines(expected, fu = self, message=nil)
+    omit "can't set ivars of FileUtils from non-main Ractor" if Module === fu && !main_ractor?
     old = fu.instance_variables.include?(:@fileutils_output) && fu.instance_variable_get(:@fileutils_output)
     IO.pipe {|read, write|
       fu.instance_variable_set(:@fileutils_output, write)
@@ -49,13 +54,15 @@ class TestFileUtils < Test::Unit::TestCase
     # (65534/nobody) that the kernel refuses to chgrp to; without this the
     # group-ownership tests would fail with EPERM instead of being skipped.
     def assignable_groups(groups)
-      @@assignable_groups ||= {}
+      # Class variables can't be set from a non-main Ractor.
+      main = !defined?(Ractor.main) || Ractor.current == Ractor.main
+      cache = main ? (@@assignable_groups ||= {}) : {}
       groups.select do |gid|
-        @@assignable_groups.fetch(gid) do
+        cache.fetch(gid) do
           Dir.mktmpdir("fileutils") do |dir|
             probe = File.join(dir, "probe")
             File.write(probe, "")
-            @@assignable_groups[gid] =
+            cache[gid] =
               begin
                 File.chown(nil, gid, probe)
                 true
@@ -222,7 +229,7 @@ class TestFileUtils < Test::Unit::TestCase
   end
 
 
-  TARGETS = %w( data/a data/all data/random data/zero )
+  TARGETS = %w( data/a data/all data/random data/zero ).freeze
 
   def prepare_data_file
     File.open('data/a', 'w') {|f|
@@ -1576,6 +1583,7 @@ class TestFileUtils < Test::Unit::TestCase
   end if have_file_perm?
 
   def test_chown
+    omit "Etc.getgr*/getpw* are not Ractor-safe" unless main_ractor?
     check_singleton :chown
 
     return unless @groups[1]
@@ -1622,6 +1630,7 @@ class TestFileUtils < Test::Unit::TestCase
 
   if have_file_perm?
     def test_chown_error
+      omit "Etc.getgr*/getpw* are not Ractor-safe" unless main_ractor?
       uid = UID_1
       return unless uid
 

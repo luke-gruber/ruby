@@ -1045,6 +1045,7 @@ EOY
     end
 
     def test_ruby_struct
+        omit "defines constants on Struct from non-main Ractor" unless main_ractor?
         # Ruby structures
         book_struct = Struct::new( "MyBookStruct", :author, :title, :year, :isbn )
         assert_to_yaml(
@@ -1081,6 +1082,7 @@ EOY
     end
 
     def test_ruby_data
+        omit "defines constants on Object from non-main Ractor" unless main_ractor?
         omit "Data requires ruby >= 3.2" if RUBY_VERSION < "3.2"
         # Ruby Data value objects
         book_class = Data.define(:author, :title, :year, :isbn)

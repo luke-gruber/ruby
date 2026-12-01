@@ -67,6 +67,7 @@ module Psych
     end
 
     def test_members_must_be_identical
+      omit "redefines constants of a main-Ractor class" unless main_ractor?
       TestData.const_set :D, Data.define(:a, :b)
       d = Psych.dump(TestData::D.new(1, 2))
 
@@ -88,7 +89,7 @@ module Psych
       e = assert_raise(ArgumentError) { Psych.unsafe_load d }
       assert_include e.message, 'keyword:'
     ensure
-      TestData.send :remove_const, :D
+      TestData.send :remove_const, :D if main_ractor?
     end
   end
 end

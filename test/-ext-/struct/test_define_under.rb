@@ -4,6 +4,7 @@ require "-test-/struct"
 
 class Bug::Struct::Test_DefineUnder < Test::Unit::TestCase
   def test_define_under
+    omit "defines a constant from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     klass = Bug::Struct.define_under("DefineUnder", "a")
 
     assert_same(klass, Bug::Struct::DefineUnder)
@@ -11,7 +12,7 @@ class Bug::Struct::Test_DefineUnder < Test::Unit::TestCase
     assert_equal([:a], klass.members)
     assert_equal(1, klass.new(1).a)
   ensure
-    Bug::Struct.send(:remove_const, :DefineUnder)
+    Bug::Struct.send(:remove_const, :DefineUnder) if defined?(Bug::Struct::DefineUnder)
   end
 
   def test_define_under_calls_inherited_with_a_complete_class

@@ -14,6 +14,7 @@ class ErrorHighlightTest < Test::Unit::TestCase
   end
 
   def setup
+    ErrorHighlight::DefaultFormatter.max_snippet_width = 80
     if defined?(DidYouMean)
       @did_you_mean_old_formatter = DidYouMean.formatter
       DidYouMean.formatter = DummyFormatter
@@ -75,12 +76,12 @@ class ErrorHighlightTest < Test::Unit::TestCase
   if begin; 1.time; rescue; $!.message.end_with?("an instance of Integer"); end
     # new message format
     NEW_MESSAGE_FORMAT = true
-    NIL_RECV_MESSAGE = "nil"
-    ONE_RECV_MESSAGE = "an instance of Integer"
+    NIL_RECV_MESSAGE = "nil".freeze
+    ONE_RECV_MESSAGE = "an instance of Integer".freeze
   else
     NEW_MESSAGE_FORMAT = false
-    NIL_RECV_MESSAGE = "nil:NilClass"
-    ONE_RECV_MESSAGE = "1:Integer"
+    NIL_RECV_MESSAGE = "nil:NilClass".freeze
+    ONE_RECV_MESSAGE = "1:Integer".freeze
   end
 
   def test_CALL_noarg_1
@@ -1092,7 +1093,7 @@ nil can't be coerced into Integer (TypeError)
     end
   end
 
-  OF_NIL_INTO_INTEGER = RUBY_VERSION < "4.1." ? "from nil to integer" : "of nil into Integer"
+  OF_NIL_INTO_INTEGER = (RUBY_VERSION < "4.1." ? "from nil to integer" : "of nil into Integer").freeze
   def test_args_CALL_2
     v = []
     assert_error_message(TypeError, <<~END) do
@@ -1362,6 +1363,7 @@ undefined method `time' for #{ ONE_RECV_MESSAGE }
   end
 
   def test_errors_on_terminal_window_smaller_than_min_width
+    omit "modifies Warning" if defined?(Ractor.main) && Ractor.current != Ractor.main
     custom_max_width = 5
     original_max_width = ErrorHighlight::DefaultFormatter.max_snippet_width
     min_snippet_width = ErrorHighlight::DefaultFormatter::MIN_SNIPPET_WIDTH
@@ -1628,6 +1630,7 @@ wrong number of arguments (given 1, expected 0) (ArgumentError)
   end
 
   def test_wrong_number_of_arguments_for_define_method
+    omit "method defined with an unshareable block" if defined?(Ractor.main) && Ractor.current != Ractor.main
     lineno = __LINE__
     assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 wrong number of arguments (given 1, expected 2) (ArgumentError)
@@ -1791,6 +1794,7 @@ missing keywords: :shop_id, :param1 (ArgumentError)
   define_method(:block_with_required_keyword) { |x:| x }
 
   def test_spot_with_args_point_type_on_block_node_returns_nil
+    omit "method defined with an unshareable block" if defined?(Ractor.main) && Ractor.current != Ractor.main
     begin
       block_with_required_keyword
     rescue ArgumentError => exc

@@ -66,12 +66,13 @@ class TestDateStrptime < Test::Unit::TestCase
 
   STRFTIME_2001_02_03.update(STRFTIME_2001_02_03_CVS19)
   STRFTIME_2001_02_03.update(STRFTIME_2001_02_03_GNUext)
+  Ractor.make_shareable(STRFTIME_2001_02_03) if defined?(Ractor.make_shareable)
 
   def test__strptime
     STRFTIME_2001_02_03.each do |f, s|
       if (f == '%I' and s[0] == '12') or
 	 (f == '%l' and s[0] == '12') # hour w/o merid
-	s[1][:hour] = 12
+	s = [s[0], s[1].merge(hour: 12)]
       end
       assert_equal(s[1], Date._strptime(s[0], f), [f, s].inspect)
       case f[-1,1]

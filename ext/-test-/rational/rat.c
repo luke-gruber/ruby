@@ -38,6 +38,9 @@ s_rational_raw(VALUE klass, VALUE x, VALUE y)
 void
 Init_rational(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mBug = rb_define_module("Bug");
     VALUE klass = rb_define_module_under(mBug, "Rational");
 

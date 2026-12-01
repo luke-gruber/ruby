@@ -246,8 +246,12 @@ module TestNetHTTPUtils
     http
   end
 
+  def extra_config
+    {}
+  end
+
   def config(key)
-    @config ||= self.class::CONFIG
+    @config ||= self.class::CONFIG.merge(extra_config)
     @config[key]
   end
 
@@ -271,7 +275,7 @@ module TestNetHTTPUtils
   def spawn_server
     @log = []
     @log_tester = lambda {|log| assert_equal([], log) }
-    @config = self.class::CONFIG
+    @config = self.class::CONFIG.merge(extra_config)
     @server = HTTPServer.new(@config) do |method, path, headers, socket|
       @log << "DEBUG accept: #{@config['host']}:#{socket.addr[1]}" if @logger_level == :debug
       case method
@@ -297,9 +301,9 @@ module TestNetHTTPUtils
     if headers['Accept'] != '*/*'
       content_type = headers['Accept']
     else
-      content_type = $test_net_http_data_type
+      content_type = TestNetHTTPUtils::TEST_DATA_TYPE
     end
-    response = "HTTP/1.1 200 OK\r\nContent-Type: #{content_type}\r\nContent-Length: #{$test_net_http_data.bytesize}"
+    response = "HTTP/1.1 200 OK\r\nContent-Type: #{content_type}\r\nContent-Length: #{TestNetHTTPUtils::TEST_DATA.bytesize}"
     socket.print(response)
   end
 
@@ -307,9 +311,9 @@ module TestNetHTTPUtils
     if headers['Accept'] != '*/*'
       content_type = headers['Accept']
     else
-      content_type = $test_net_http_data_type
+      content_type = TestNetHTTPUtils::TEST_DATA_TYPE
     end
-    response = "HTTP/1.1 200 OK\r\nContent-Type: #{content_type}\r\nContent-Length: #{$test_net_http_data.bytesize}\r\n\r\n#{$test_net_http_data}"
+    response = "HTTP/1.1 200 OK\r\nContent-Type: #{content_type}\r\nContent-Length: #{TestNetHTTPUtils::TEST_DATA.bytesize}\r\n\r\n#{TestNetHTTPUtils::TEST_DATA}"
     socket.print(response)
   end
 
@@ -348,10 +352,13 @@ module TestNetHTTPUtils
     [type, charset]
   end
 
-  $test_net_http = nil
-  $test_net_http_data = (0...256).to_a.map { |i| i.chr }.join('') * 64
-  $test_net_http_data.force_encoding("ASCII-8BIT")
-  $test_net_http_data_type = 'application/octet-stream'
+  TEST_DATA = ((0...256).to_a.map { |i| i.chr }.join('') * 64).force_encoding("ASCII-8BIT").freeze
+  TEST_DATA_TYPE = 'application/octet-stream'.freeze
+
+  # Tests may run in a non-main Ractor.
+  def self.shareable(obj)
+    defined?(Ractor.make_shareable) ? Ractor.make_shareable(obj) : obj
+  end
 
   def self.clean_http_proxy_env
     orig = {

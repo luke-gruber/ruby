@@ -32,6 +32,9 @@ io_maybe_wait_writable(VALUE klass, VALUE error, VALUE io, VALUE timeout)
 void
 Init_wait(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     rb_define_singleton_method(rb_cIO, "io_wait", io_wait, 3);
     rb_define_singleton_method(rb_cIO, "io_maybe_wait", io_maybe_wait, 4);
     rb_define_singleton_method(rb_cIO, "io_maybe_wait_readable", io_maybe_wait_readable, 3);

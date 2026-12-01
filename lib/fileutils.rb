@@ -2590,7 +2590,7 @@ module FileUtils
   (private_instance_methods & methods(false)).inject(OPT_TABLE) {|tbl, name|
     (tbl[name.to_s] = instance_method(name).parameters).map! {|t, n| n if t == :key}.compact!
     tbl
-  }
+  }.each_value(&:freeze).freeze
 
   public
 

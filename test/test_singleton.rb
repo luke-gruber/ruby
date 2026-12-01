@@ -8,6 +8,7 @@ class TestSingleton < Test::Unit::TestCase
   end
 
   def test_marshal
+    omit "Singleton classes defined in the main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     o1 = SingletonTest.instance
     m = Marshal.dump(o1)
     o2 = Marshal.load(m)
@@ -15,6 +16,7 @@ class TestSingleton < Test::Unit::TestCase
   end
 
   def test_instance_never_changes
+    omit "Singleton classes defined in the main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     a = SingletonTest.instance
     b = SingletonTest.instance
     assert_same a, b
@@ -33,6 +35,7 @@ class TestSingleton < Test::Unit::TestCase
   end
 
   def test_clone_raises_exception
+    omit "Singleton classes defined in the main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     exception = assert_raise TypeError do
       SingletonTest.instance.clone
     end
@@ -43,6 +46,7 @@ class TestSingleton < Test::Unit::TestCase
   end
 
   def test_dup_raises_exception
+    omit "Singleton classes defined in the main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     exception = assert_raise TypeError do
       SingletonTest.instance.dup
     end
@@ -95,6 +99,7 @@ class TestSingleton < Test::Unit::TestCase
   end
 
   def test_inheritance_creates_separate_singleton
+    omit "Singleton classes defined in the main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     a = SingletonTest.instance
     b = Class.new(SingletonTest).instance
 
@@ -112,6 +117,7 @@ class TestSingleton < Test::Unit::TestCase
   end
 
   def test_class_level_cloning_preserves_singleton_behavior
+    omit "Singleton classes defined in the main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     klass = SingletonTest.clone
 
     a = klass.instance
@@ -120,6 +126,7 @@ class TestSingleton < Test::Unit::TestCase
   end
 
   def test_class_level_cloning_creates_separate_singleton
+    omit "Singleton classes defined in the main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     assert_not_same SingletonTest.instance, SingletonTest.clone.instance
   end
 end

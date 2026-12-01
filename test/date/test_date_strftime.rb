@@ -66,6 +66,7 @@ class TestDateStrftime < Test::Unit::TestCase
 
   STRFTIME_2001_02_03.update(STRFTIME_2001_02_03_CVS19)
   STRFTIME_2001_02_03.update(STRFTIME_2001_02_03_GNUext)
+  Ractor.make_shareable(STRFTIME_2001_02_03) if defined?(Ractor.make_shareable)
 
   def test_strftime
     d = Date.new(2001,2,3)

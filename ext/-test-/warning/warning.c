@@ -31,6 +31,9 @@ warn_scheduled_reached(VALUE self, VALUE msg)
 void
 Init_warning(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mBug = rb_define_module("Bug");
     VALUE mod = rb_define_module_under(mBug, "Warning");
     rb_define_module_function(mod, "to_remove", warn_to_remove, 2);

@@ -68,7 +68,7 @@ class TestERBEscape < Test::Unit::TestCase
     end
   end
 
-  HTML_ESCAPE_ENTITIES = {"'" => "&#39;", '"' => "&quot;", "&" => "&amp;", "<" => "&lt;", ">" => "&gt;"}
+  HTML_ESCAPE_ENTITIES = {"'" => "&#39;", '"' => "&quot;", "&" => "&amp;", "<" => "&lt;", ">" => "&gt;"}.each_value(&:freeze).each_key(&:freeze).freeze
 
   def test_html_escape_simd_multiple_matches_per_block
     chars = ["'", '"', '&', '<', '>']

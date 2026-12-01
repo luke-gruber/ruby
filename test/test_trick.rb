@@ -217,7 +217,7 @@ class TestTRICK2022 < Test::Unit::TestCase
 end
 
 class TestRubyKaigi2023🥢 < Test::Unit::TestCase
-  CHOPSTICKS = [<<~'0', <<~'1'] # by mame
+  CHOPSTICKS = [<<~'0'.freeze, <<~'1'.freeze].freeze # by mame
   BEGIN{q=:Ruby};p||=:Enjoy;END{puts p,q||2023}
   0
   q=print(q||"/:|}\n")||p&&:@Matsumoto;p=:Kaigi
@@ -243,6 +243,7 @@ end
 # https://github.com/mame/all-ruby-quine
 class TestAllRubyQuine < Test::Unit::TestCase
   def test_all_ruby_quine
+    omit "the quine uses global variables" if defined?(Ractor.main?) && !Ractor.main?
     stdout_bak = $stdout
     $stdout = StringIO.new
     verbose_bak = $VERBOSE
@@ -269,7 +270,7 @@ class TestAllRubyQuine < Test::Unit::TestCase
 
     assert_equal(RUBY_VERSION, out)
   ensure
-    $stdout = stdout_bak
-    $VERBOSE = verbose_bak
+    $stdout = stdout_bak if stdout_bak
+    $VERBOSE = verbose_bak if stdout_bak
   end
 end

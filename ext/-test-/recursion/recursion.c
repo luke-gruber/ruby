@@ -22,6 +22,9 @@ exec_recursive_outer(VALUE self, VALUE mid)
 void
 Init_recursion(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE m = rb_define_module_under(rb_define_module("Bug"), "Recursive");
     rb_define_method(m, "exec_recursive", exec_recursive, 1);
     rb_define_method(m, "exec_recursive_outer", exec_recursive_outer, 1);

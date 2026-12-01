@@ -10,8 +10,8 @@ module Ruby::Prism
   class NewlineTest < TestCase
     # If you are coming from ruby/ruby, a test failure here means that TracePoint `:line` events changed.
     # Before adding a skip, make sure that you actually intended for such a difference to happen.
-    base = __dir__
-    Dir["{,api/,encoding/,result/,ruby/}*.rb", base: base].each do |relative|
+    base = __dir__.freeze
+    Dir["{,api/,encoding/,result/,ruby/}*.rb", base: base].map(&:freeze).each do |relative|
       define_method(:"test_#{relative}") do
         assert_newlines(base, relative)
       end

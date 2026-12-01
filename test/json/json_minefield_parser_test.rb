@@ -12,7 +12,7 @@ class JSONMinefieldParserTest < Test::Unit::TestCase
     private
 
     def define_test(name, &block)
-      define_method("test_#{name}", &block)
+      define_method("test_#{name}", &JSONTestSupport.shareable_proc(block))
     end
   end
 
@@ -67,8 +67,8 @@ class JSONMinefieldParserTest < Test::Unit::TestCase
   end
 
   fixtures.each do |path|
-    payload = File.binread(path)
-    name = File.basename(path, '.json')
+    payload = File.binread(path).freeze
+    name = File.basename(path, '.json').freeze
 
     if COMMENT_TESTS.include?(name)
       define_test(name) do

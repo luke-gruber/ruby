@@ -151,6 +151,7 @@ module Ruby::Prism
 
     if RUBY_VERSION >= "3.3"
       def test_lex_compat
+        omit "Ripper is not Ractor-safe" unless main_ractor?
         source = "foo bar"
         prism = Ruby::Prism.lex_compat(source, version: "current").value
         ripper = Ripper.lex(source)

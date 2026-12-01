@@ -3,6 +3,13 @@ require_relative 'helper'
 
 module Psych
   class TestCoder < TestCase
+    # yaml_tag registrations are Ractor-local.
+    def setup
+      super
+      Represent.yaml_tag 'foo'
+      [RepresentWithInit, RepresentWithSeq, RepresentWithMap].each {|k| k.yaml_tag k.name }
+    end
+
     class InitApi
       attr_accessor :implicit
       attr_accessor :style

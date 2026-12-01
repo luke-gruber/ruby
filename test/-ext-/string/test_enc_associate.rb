@@ -12,13 +12,13 @@ class Test_StrEncAssociate < Test::Unit::TestCase
   end
 
   Encoding.list.select(&:dummy?).each do |enc|
-    enc = enc.name.tr('-', '_')
-    define_method("test_dummy_encoding_index_#{enc}") do
-      assert_separately(["-r-test-/string", "-", enc], <<-"end;") #do
+    name = enc.name.tr('-', '_').freeze
+    define_method("test_dummy_encoding_index_#{name}", &Ractor.make_shareable(proc do
+      assert_separately(["-r-test-/string", "-", name], <<-"end;") #do
         enc = Encoding.const_get(ARGV[0])
         index = Bug::String.encoding_index(enc)
         assert(index < 0xffff, "<%#x> expected but was\n<%#x>" % [index & 0xffff, index])
       end;
-    end
+    end))
   end
 end

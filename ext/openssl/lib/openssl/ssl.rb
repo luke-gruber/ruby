@@ -712,6 +712,9 @@ module OpenSSL
       # indefinitely. For this reason, SSLServer is deprecated.
       attr_accessor :start_immediately
 
+      PROGRAM_NAME_HASH = $0.hash # :nodoc:
+      private_constant :PROGRAM_NAME_HASH
+
       # Creates a new instance of SSLServer.
       # * _srv_ is an instance of TCPServer.
       # * _ctx_ is an instance of OpenSSL::SSL::SSLContext.
@@ -720,7 +723,12 @@ module OpenSSL
         @ctx = ctx
         if !ctx.frozen? && !ctx.session_id_context
           # see #6137 - session id may not exceed 32 bytes
-          prng = ::Random.new($0.hash)
+          seed = if !defined?(Ractor) || Ractor.current == Ractor.main
+            $0.hash
+          else
+            PROGRAM_NAME_HASH
+          end
+          prng = ::Random.new(seed)
           session_id = prng.bytes(16).unpack1('H*')
           @ctx.session_id_context = session_id
         end

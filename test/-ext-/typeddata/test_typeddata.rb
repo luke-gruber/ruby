@@ -14,6 +14,7 @@ class Test_TypedData < Test::Unit::TestCase
 
     assert_raise_with_message(TypeError, "wrong argument type String (expected typed_data)") {Bug::TypedData.check("a")}
 
+    omit "defines a constant from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     obj = eval("class C\u{1f5ff}; self; end").new
     assert_raise_with_message(TypeError, /C\u{1f5ff}/) {Bug::TypedData.check(obj)}
   end

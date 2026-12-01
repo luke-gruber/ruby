@@ -30,6 +30,29 @@ module Ruby::Prism
   end
 
   class TestCase < ::Test::Unit::TestCase
+    def self.main_ractor?
+      !defined?(Ractor.main?) || Ractor.main?
+    end
+
+    def main_ractor?
+      TestCase.main_ractor?
+    end
+
+    def self.shareable(obj)
+      defined?(Ractor.make_shareable) ? Ractor.make_shareable(obj) : obj
+    end
+
+    if defined?(Ractor.make_shareable)
+      # Test methods are run in a non-main Ractor in ractor test mode
+      def self.define_method(name, *args, &block)
+        if block
+          super(name, Ractor.make_shareable(block))
+        else
+          super
+        end
+      end
+    end
+
     # We have a set of fixtures that we use to test various aspects of the
     # parser. They are all represented as .txt files under the
     # test/prism/fixtures directory. Typically in test files you will find calls
@@ -37,7 +60,7 @@ module Ruby::Prism
     # are used to define test methods that assert against each fixture in some
     # way.
     class Fixture
-      BASE = ENV.fetch("FIXTURE_BASE", File.join(__dir__, "fixtures"))
+      BASE = ENV.fetch("FIXTURE_BASE", File.join(__dir__, "fixtures")).freeze
 
       attr_reader :path
 
@@ -68,7 +91,7 @@ module Ruby::Prism
       def self.each(except: [], &block)
         glob_pattern = ENV.fetch("FOCUS") { custom_base_path? ? File.join("**", "*.rb") : File.join("**", "*.txt") }
         paths = Dir[glob_pattern, base: BASE] - except
-        paths.each { |path| yield Fixture.new(path) }
+        paths.each { |path| yield TestCase.shareable(Fixture.new(path)) }
       end
 
       def self.each_for_version(except: [], version:, &block)
@@ -262,10 +285,10 @@ module Ruby::Prism
     end
 
     # All versions that prism can parse
-    SYNTAX_VERSIONS = %w[3.3 3.4 4.0 4.1]
+    SYNTAX_VERSIONS = %w[3.3 3.4 4.0 4.1].freeze
 
     # `RUBY_VERSION` with the patch version excluded
-    CURRENT_MAJOR_MINOR = RUBY_VERSION.split(".")[0, 2].join(".")
+    CURRENT_MAJOR_MINOR = RUBY_VERSION.split(".")[0, 2].join(".").freeze
 
     # Returns an array of ruby versions that a given filepath should test against:
     # test.txt         # => all available versions
@@ -394,11 +417,12 @@ module Ruby::Prism
     end
 
     def capture_warnings
+      stderr = $stderr
       $stderr = StringIO.new
       yield
       $stderr.string
     ensure
-      $stderr = STDERR
+      $stderr = stderr
     end
 
     def ignore_warnings

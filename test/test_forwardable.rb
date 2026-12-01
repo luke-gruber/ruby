@@ -21,6 +21,10 @@ class TestForwardable < Test::Unit::TestCase
       [RETURNED1, kw]
     end
   end
+  if defined?(Ractor.make_shareable)
+    [RECEIVER, RETURNED1, RETURNED2].each { |o| Kernel.instance_method(:freeze).bind_call(o) }
+    Ractor.make_shareable([RECEIVER, RETURNED1, RETURNED2])
+  end
 
   def test_def_instance_delegator
     %i[def_delegator def_instance_delegator].each do |m|

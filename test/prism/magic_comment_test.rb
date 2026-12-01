@@ -292,6 +292,7 @@ module Ruby::Prism
     end
 
     def assert_magic_comments(fixture)
+      omit "Ripper is not Ractor-safe" unless main_ractor?
       source = fixture.read
 
       # Check that we get the correct number of magic comments when lexing with

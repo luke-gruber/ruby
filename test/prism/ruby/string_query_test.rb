@@ -56,7 +56,7 @@ module Ruby::Prism
       class def defined? do else elsif end ensure false for if in module next
       nil not or redo rescue retry return self super then true undef unless
       until when while yield
-    ]
+    ].freeze
 
     def test_keyword?
       KEYWORDS.each do |keyword|

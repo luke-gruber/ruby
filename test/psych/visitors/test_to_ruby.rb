@@ -24,6 +24,7 @@ module Psych
       end
 
       def test_legacy_struct
+        omit "defines constants on Struct from non-main Ractor" unless main_ractor?
         Struct.send(:remove_const, :AWESOME) if Struct.const_defined?(:AWESOME)
         foo = Struct.new('AWESOME', :bar)
         assert_equal foo.new('baz'), Psych.unsafe_load(<<-eoyml)

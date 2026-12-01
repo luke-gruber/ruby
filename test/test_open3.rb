@@ -117,6 +117,7 @@ class TestOpen3 < Test::Unit::TestCase
   end
 
   def test_popen2
+    omit "reopens STDERR from non-main Ractor" unless main_ractor?
     with_pipe {|r, w|
       with_reopen(STDERR, w) {|old|
         w.close
@@ -133,6 +134,7 @@ class TestOpen3 < Test::Unit::TestCase
   end
 
   def test_popen2e
+    omit "reopens STDERR from non-main Ractor" unless main_ractor?
     with_pipe {|r, w|
       with_reopen(STDERR, w) {|old|
         w.close
@@ -396,11 +398,16 @@ class TestOpen3 < Test::Unit::TestCase
 
   private
 
+  def main_ractor?
+    !defined?(Ractor.main?) || Ractor.main?
+  end
+
   def stub_open3_spawn(spawn)
+    omit "modifies Open3 from non-main Ractor" unless main_ractor?
     Open3.define_singleton_method(:spawn, spawn)
     yield
   ensure
-    Open3.singleton_class.send(:remove_method, :spawn)
+    Open3.singleton_class.send(:remove_method, :spawn) if main_ractor?
   end
 
   def assert_no_fd_leak(method)

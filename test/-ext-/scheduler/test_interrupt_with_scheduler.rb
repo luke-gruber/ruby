@@ -6,6 +6,7 @@ require_relative '../../fiber/scheduler'
 class TestSchedulerInterruptHandling < Test::Unit::TestCase
   def setup
     pend("No fork support") unless Process.respond_to?(:fork)
+    omit "cannot fork from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     require '-test-/scheduler'
   end
 

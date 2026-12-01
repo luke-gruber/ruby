@@ -15,6 +15,9 @@ iseq_load(int argc, VALUE *argv, VALUE self)
 void
 Init_iseq_load(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE rb_cISeq = rb_path2class("RubyVM::InstructionSequence");
 
     rb_define_singleton_method(rb_cISeq, "iseq_load", iseq_load, -1);

@@ -2,6 +2,7 @@
 class TestUbfAsyncSafe < Test::Unit::TestCase
   def test_ubf_async_safe
     omit 'need fork for single-threaded test' unless Process.respond_to?(:fork)
+    omit "cannot fork from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     IO.pipe do |r, w|
       pid = fork do
         require '-test-/gvl/call_without_gvl'

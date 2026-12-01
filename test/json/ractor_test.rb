@@ -18,6 +18,10 @@ class JSONInRactorTest < Test::Unit::TestCase
     using RactorBackport
   end
 
+  def setup
+    omit "fork from non-main Ractor" unless JSONTestSupport.main_ractor?
+  end
+
   def test_generate
     roundtrip_test(:generate, :parse)
   end

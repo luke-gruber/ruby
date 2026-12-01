@@ -403,6 +403,7 @@ class TestDateNew < Test::Unit::TestCase
   end
 
   def test_memsize
+    omit "objspace is not Ractor-safe" if defined?(Ractor.main) && Ractor.current != Ractor.main
     require 'objspace'
     t = DateTime.now
     size = ObjectSpace.memsize_of(t)

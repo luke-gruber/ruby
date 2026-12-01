@@ -576,6 +576,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
   end
 
   def test_gc
+    omit "fork from non-main Ractor" unless JSONTestSupport.main_ractor?
     pid = fork do
       bignum_too_long_to_embed_as_string = 1234567890123456789012345
       expect = bignum_too_long_to_embed_as_string.to_s
@@ -694,6 +695,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
   end
 
   def test_broken_bignum # [Bug #5173]
+    omit "global side effects" unless JSONTestSupport.main_ractor?
     bignum = 1 << 64
     bignum_to_s = bignum.to_s
 
@@ -1533,7 +1535,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
     10**21 => '1e+21',
     Float::MAX.to_i => '1.7976931348623157e+308',
   }.each do |integer, expected|
-    define_method("test_rfc8785_integer_#{integer}") do
+    define_method("test_rfc8785_integer_#{integer}", &JSONTestSupport.shareable_proc(proc do
       [1, -1].each do |sign|
         number = sign * integer
         json = sign < 0 && integer != 0 ? "-#{expected}" : expected
@@ -1547,7 +1549,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
         assert_equal json, io.string
         assert_equal number.to_s, JSON.generate(number)
       end
-    end
+    end))
   end
 
   def test_rfc8785_rejects_out_of_range_integers
@@ -1566,7 +1568,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
     indent: ' ', space: ' ', space_before: ' ', object_nl: "\n", array_nl: "\n",
     ascii_only: true, script_safe: true, allow_nan: true,
   }.each do |option, value|
-    define_method("test_rfc8785_rejects_#{option}") do
+    define_method("test_rfc8785_rejects_#{option}", &JSONTestSupport.shareable_proc(proc do
       options = { rfc8785: true, option => value }
       error = assert_raise(ArgumentError) { JSON.generate({ 'a' => [1] }, options) }
       assert_equal "#{option} cannot be used with rfc8785", error.message
@@ -1583,7 +1585,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
       assert_raise(ArgumentError) { [1].to_json(state) }
       assert_equal 0, state.depth
       assert_raise(ArgumentError) { state.freeze.generate([1]) }
-    end
+    end))
   end
 
   def test_rfc8785_accepts_disabled_options
@@ -1668,7 +1670,7 @@ class JSONGeneratorTest < Test::Unit::TestCase
     'becbf647612f3696' => '-0.0000033333333333333333',
     '43143ff3c1cb0959' => '1424953923781206.2',
   }.each do |bits, expected|
-    define_method("test_rfc8785_number_#{bits}") do
+    define_method("test_rfc8785_number_#{bits}", &JSONTestSupport.shareable_proc(proc do
       omit "Float#to_s is not always shortest on this engine" unless SHORTEST_FLOAT_TO_S
       number = [bits].pack('H*').unpack('G').first
       if expected
@@ -1677,17 +1679,17 @@ class JSONGeneratorTest < Test::Unit::TestCase
       else
         assert_raise(JSON::GeneratorError) { JSON.generate(number, rfc8785: true) }
       end
-    end
+    end))
   end
 
   fixtures_path = File.expand_path('../fixtures/rfc8785/', __FILE__)
-  Dir[File.join(fixtures_path, "input/*.json")].each do |input|
+  Dir[File.join(fixtures_path, "input/*.json")].map(&:freeze).each do |input|
     filename = File.basename(input)
     name, _ = File.basename(filename, ".json")
-    expected = File.join(fixtures_path, 'output', filename)
-    define_method("test_rfc8785_#{name}") do
+    expected = File.join(fixtures_path, 'output', filename).freeze
+    define_method("test_rfc8785_#{name}", &JSONTestSupport.shareable_proc(proc do
       assert_rfc8785(File.read(expected, encoding: Encoding::UTF_8), JSON.load_file(input))
-    end
+    end))
   end
 
   private

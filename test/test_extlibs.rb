@@ -9,18 +9,19 @@ class TestExtLibs < Test::Unit::TestCase
     return if @excluded.any? {|i| File.fnmatch?(i, ext, File::FNM_CASEFOLD)}
     add_msg = ".  #{add_msg}" if add_msg
     log = "#{@extdir}/#{ext}/mkmf.log"
-    define_method("test_existence_of_#{ext}") do
-      assert_separately([], <<-"end;", ignore_stderr: true, timeout: 60) # do
-        log = #{log.dump}
-        msg = proc {
-          "extension library `#{ext}' is not found#{add_msg}\n" <<
-            (File.exist?(log) ? File.binread(log) : "\#{log} not found")
-        }
-        assert_nothing_raised(msg) do
-          require "#{ext}"
-        end
-      end;
-    end
+    src = <<-"end;".freeze # do
+      log = #{log.dump}
+      msg = proc {
+        "extension library `#{ext}' is not found#{add_msg}\n" <<
+          (File.exist?(log) ? File.binread(log) : "\#{log} not found")
+      }
+      assert_nothing_raised(msg) do
+        require "#{ext}"
+      end
+    end;
+    define_method("test_existence_of_#{ext}", &Ractor.make_shareable(proc do
+      assert_separately([], src, ignore_stderr: true, timeout: 60)
+    end))
   end
 
   def windows?

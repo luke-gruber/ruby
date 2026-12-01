@@ -21,7 +21,7 @@ class Test_Method < Test::Unit::TestCase
       private :foo1, :foo2
     end
 
-    METHODS = {foo0: 0, foo1: 1, foo2: 2, foom1: -1, foom2: -2}
+    METHODS = {foo0: 0, foo1: 1, foo2: 2, foom1: -1, foom2: -2}.freeze
 
     def test_base
       METHODS.each do |name, arity|

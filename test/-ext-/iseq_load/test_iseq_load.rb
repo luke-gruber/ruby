@@ -103,6 +103,7 @@ class TestIseqLoad < Test::Unit::TestCase
   end
 
   def test_break_ensure
+    omit "defines a method on Object from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     src, line = "#{<<~"begin;"}#{<<~'end;'}", __LINE__+2
     begin;
       def test_break_ensure_def_method

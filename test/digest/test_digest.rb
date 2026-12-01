@@ -14,8 +14,8 @@ require 'digest'
 end
 
 module TestDigest
-  Data1 = "abc"
-  Data2 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+  Data1 = "abc".freeze
+  Data2 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".freeze
 
   def test_s_new
     self.class::DATA.each do |str, hexdigest|
@@ -107,16 +107,19 @@ module TestDigest
   end
 
   def test_bubblebabble
+    omit "digest/bubblebabble is not Ractor-safe" if defined?(Ractor.main) && Ractor.current != Ractor.main
     expected = "xirek-hasol-fumik-lanax"
     assert_equal expected, Digest.bubblebabble('message')
   end
 
   def test_bubblebabble_class
+    omit "digest/bubblebabble is not Ractor-safe" if defined?(Ractor.main) && Ractor.current != Ractor.main
     expected = "xopoh-fedac-fenyh-nehon-mopel-nivor-lumiz-rypon-gyfot-cosyz-rimez-lolyv-pekyz-rosud-ricob-surac-toxox"
     assert_equal expected, Digest::SHA256.bubblebabble('message')
   end
 
   def test_bubblebabble_instance
+    omit "digest/bubblebabble is not Ractor-safe" if defined?(Ractor.main) && Ractor.current != Ractor.main
     expected = "xumor-boceg-dakuz-sulic-gukoz-rutas-mekek-zovud-gunap-vabov-genin-rygyg-sanun-hykac-ruvah-dovah-huxex"
 
     hash = Digest::SHA256.new
@@ -129,7 +132,7 @@ module TestDigest
     DATA = {
       Data1 => "900150983cd24fb0d6963f7d28e17f72",
       Data2 => "8215ef0796a20bcaaae116d3876c664a",
-    }
+    }.transform_values(&:freeze).freeze
   end if defined?(Digest::MD5)
 
   class TestSHA1 < Test::Unit::TestCase
@@ -138,7 +141,7 @@ module TestDigest
     DATA = {
       Data1 => "a9993e364706816aba3e25717850c26c9cd0d89d",
       Data2 => "84983e441c3bd26ebaae4aa1f95129e5e54670f1",
-    }
+    }.transform_values(&:freeze).freeze
   end if defined?(Digest::SHA1)
 
   class TestSHA256 < Test::Unit::TestCase
@@ -147,7 +150,7 @@ module TestDigest
     DATA = {
       Data1 => "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
       Data2 => "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
-    }
+    }.transform_values(&:freeze).freeze
   end if defined?(Digest::SHA256)
 
   class TestSHA384 < Test::Unit::TestCase
@@ -158,7 +161,7 @@ module TestDigest
                "8086072ba1e7cc2358baeca134c825a7",
       Data2 => "3391fdddfc8dc7393707a65b1b4709397cf8b1d162af05abfe8f450de5f36bc6"\
                "b0455a8520bc4e6f5fe95b1fe3c8452b",
-    }
+    }.transform_values(&:freeze).freeze
   end if defined?(Digest::SHA384)
 
   class TestSHA512 < Test::Unit::TestCase
@@ -169,7 +172,7 @@ module TestDigest
                "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
       Data2 => "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c335"\
                "96fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445",
-    }
+    }.transform_values(&:freeze).freeze
   end if defined?(Digest::SHA512)
 
   class TestSHA2 < Test::Unit::TestCase
@@ -194,7 +197,7 @@ module TestDigest
     DATA = {
       Data1 => "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc",
       Data2 => "12a053384a9c0c88e405a06c27dcf49ada62eb2b",
-    }
+    }.transform_values(&:freeze).freeze
   end if defined?(Digest::RMD160)
 
   class TestCRC32 < Test::Unit::TestCase
@@ -203,7 +206,7 @@ module TestDigest
     DATA = {
       Data1 => "352441c2",
       Data2 => "171a3f5f",
-    }
+    }.transform_values(&:freeze).freeze
 
     def test_digest_byte_order
       # CRC32("abc") = 0x352441C2; raw digest bytes must be big-endian (MSB first)
@@ -285,7 +288,7 @@ module TestDigest
     DATA = {
       Data1 => "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
       Data2 => "c19012cc2aaf0dc3d8e5c45a1b79114d2df42abb2a410bf54be09e891af06ff8",
-    }
+    }.transform_values(&:freeze).freeze
 
     # Input byte i has value (i % 251), matching the BLAKE3
     # test_vectors.json fixture.  The expected value is the first 32 bytes
@@ -304,7 +307,7 @@ module TestDigest
       8192 => "aae792484c8efe4f19e2ca7d371d8c467ffb10748d8a5a1ae579948f718a2a63",
       16384 => "f875d6646de28985646f34ee13be9a576fd515f76b5b0a26bb324735041ddde4",
       102400 => "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085",
-    }
+    }.transform_values(&:freeze).freeze
 
     # https://github.com/BLAKE3-team/BLAKE3/blob/93a431c78a52d7ccf0f366f106467f5070e6075e/test_vectors/src/lib.rs#L65-L73
     def paint_test_input(len)

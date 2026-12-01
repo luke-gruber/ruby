@@ -361,6 +361,7 @@ class TestTimeout < Test::Unit::TestCase
 
   def test_fork
     omit 'fork not supported' unless Process.respond_to?(:fork)
+    omit 'fork from non-main Ractor' unless main_ractor?
     r, w = IO.pipe
     pid = fork do
       r.close
@@ -427,6 +428,7 @@ class TestTimeout < Test::Unit::TestCase
 
   def test_timeout_in_trap_handler
     # https://github.com/ruby/timeout/issues/17
+    omit "trap" unless main_ractor?
 
     # Test as if this was the first timeout usage
     kill_timeout_thread
@@ -463,6 +465,7 @@ class TestTimeout < Test::Unit::TestCase
   if Fiber.respond_to?(:current_scheduler)
     # Stubs Fiber.current_scheduler for the duration of the block, then restores it.
     def with_mock_scheduler(mock)
+      omit "global side effects" unless main_ractor?
       original = Fiber.method(:current_scheduler)
       Fiber.singleton_class.remove_method(:current_scheduler)
       Fiber.define_singleton_method(:current_scheduler) { mock }

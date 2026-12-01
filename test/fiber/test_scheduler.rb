@@ -137,6 +137,7 @@ class TestFiberScheduler < Test::Unit::TestCase
   end
 
   def test_autoload
+    omit "$LOADED_FEATURES" unless main_ractor?
     10.times do
       Object.autoload(:TestFiberSchedulerAutoload, File.expand_path("autoload.rb", __dir__))
 
@@ -326,6 +327,7 @@ class TestFiberScheduler < Test::Unit::TestCase
 
   def test_post_fork_scheduler_reset
     omit 'fork not supported' unless Process.respond_to?(:fork)
+    omit 'fork from non-main Ractor' unless main_ractor?
 
     forked_scheduler_state = nil
     thread = Thread.new do
@@ -353,6 +355,7 @@ class TestFiberScheduler < Test::Unit::TestCase
 
   def test_post_fork_fiber_blocking
     omit 'fork not supported' unless Process.respond_to?(:fork)
+    omit 'fork from non-main Ractor' unless main_ractor?
 
     fiber_blocking_state = nil
     thread = Thread.new do

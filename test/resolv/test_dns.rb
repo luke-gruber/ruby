@@ -898,6 +898,7 @@ class TestResolvDNS < Test::Unit::TestCase
   end
 
   def assert_no_fd_leak
+    omit "redefines Resolv::DNS methods from non-main Ractor" if defined?(Ractor.main) && Ractor.current != Ractor.main
     test = self
     dns = Resolv::DNS.singleton_class
     dns.alias_method(:__orig_bind_random_port, :bind_random_port)

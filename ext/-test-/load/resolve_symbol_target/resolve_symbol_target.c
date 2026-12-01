@@ -10,6 +10,9 @@ rst_any_method(VALUE klass)
 void
 Init_resolve_symbol_target(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mod = rb_define_module("ResolveSymbolTarget");
     rb_define_singleton_method(mod, "any_method", rst_any_method, 0);
 }

@@ -15,6 +15,9 @@ iseq_load_from_binary(VALUE self, VALUE str, VALUE fname, VALUE path)
 void
 Init_eval(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     rb_define_global_function("rb_eval_string", eval_string, 1);
     rb_define_global_function("rb_iseq_load_from_binary", iseq_load_from_binary, 3);
 }

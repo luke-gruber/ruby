@@ -89,6 +89,7 @@ class TestDateMarshal < Test::Unit::TestCase
   end
 
   def test_memsize
+    omit "objspace is not Ractor-safe" if defined?(Ractor.main) && Ractor.current != Ractor.main
     require 'objspace'
     t = DateTime.new(2018, 11, 13)
     size = ObjectSpace.memsize_of(t)

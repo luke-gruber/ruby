@@ -17,10 +17,20 @@ module DidYouMean
     private_constant :INITIAL_LOAD_PATH, :ENV_SPECIFIC_EXT
 
     def self.requireables
-      @requireables ||= INITIAL_LOAD_PATH
-                          .flat_map {|path| Dir.glob("**/???*{.rb,#{ENV_SPECIFIC_EXT}}", base: path) }
-                          .map {|path| path.chomp!(".rb") || path.chomp!(ENV_SPECIFIC_EXT) }
+      # Ractors other than the main one can't set @requireables, and keep their own.
+      if defined?(Ractor.store_if_absent) && !Ractor.main?
+        Ractor.store_if_absent(:did_you_mean_requireables) { find_requireables }
+      else
+        @requireables ||= find_requireables
+      end
     end
+
+    def self.find_requireables # :nodoc:
+      INITIAL_LOAD_PATH
+        .flat_map {|path| Dir.glob("**/???*{.rb,#{ENV_SPECIFIC_EXT}}", base: path) }
+        .map {|path| path.chomp!(".rb") || path.chomp!(ENV_SPECIFIC_EXT) }
+    end
+    private_class_method :find_requireables
 
     def initialize(exception)
       @path = exception.path

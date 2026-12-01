@@ -43,7 +43,11 @@ module Ruby::Prism
           private_constant :STATES
 
           def self.[](i)
-            STATES[i]
+            if defined?(::Ractor.main?) && !::Ractor.main?
+              (::Ractor.current[:__prism_ripper_lexer_states__] ||= {})[i] ||= new(i)
+            else
+              STATES[i]
+            end
           end
         end
 

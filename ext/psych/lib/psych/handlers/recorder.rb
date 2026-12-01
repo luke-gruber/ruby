@@ -31,9 +31,11 @@ module Psych
       end
 
       EVENTS.each do |event|
-        define_method event do |*args|
+        recorder = proc do |*args|
           @events << [event, args]
         end
+        recorder = Ractor.make_shareable(recorder) if defined?(Ractor.make_shareable)
+        define_method event, &recorder
       end
     end
   end

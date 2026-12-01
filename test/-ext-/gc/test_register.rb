@@ -53,6 +53,7 @@ class Test_GCRegisterAddress < Test::Unit::TestCase
 
   def test_registered_value_survives_fork
     omit "fork not supported" unless Process.respond_to?(:fork)
+    omit "cannot fork from non-main Ractor" if defined?(Ractor.main?) && !Ractor.main?
     Bug::GC.register_static("pre-fork".dup)
 
     begin

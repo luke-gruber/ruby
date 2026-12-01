@@ -59,6 +59,7 @@ class TestFiberProcess < Test::Unit::TestCase
 
   def test_fork
     omit 'fork not supported' unless Process.respond_to?(:fork)
+    omit 'fork from non-main Ractor' unless main_ractor?
 
     pid = Process.fork{}
 

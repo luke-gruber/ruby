@@ -602,9 +602,9 @@ class TestTimeExtension < Test::Unit::TestCase # :nodoc:
 
   instance_methods(false).grep(/\Asub(test_xmlschema.*)/) do |sub|
     test = $1
-    define_method(test) {__send__(sub, :xmlschema)}
-    define_method(test.sub(/xmlschema/, 'iso8601')) {__send__(sub, :iso8601)}
-    define_method(test.sub(/xmlschema/, 'rfc3339')) {__send__(sub, :rfc3339)}
+    define_method(test, &Ractor.make_shareable(proc {__send__(sub, :xmlschema)}))
+    define_method(test.sub(/xmlschema/, 'iso8601'), &Ractor.make_shareable(proc {__send__(sub, :iso8601)}))
+    define_method(test.sub(/xmlschema/, 'rfc3339'), &Ractor.make_shareable(proc {__send__(sub, :rfc3339)}))
   end
 
   def test_rfc3339_separator

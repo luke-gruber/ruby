@@ -56,9 +56,9 @@ void Init_psych(void)
 
 #ifdef PSYCH_USE_LIBFYAML
     rb_define_singleton_method(mPsych, "libfyaml_version", libfyaml_version, 0);
-    rb_define_const(mPsych, "BACKEND", rb_usascii_str_new2("libfyaml"));
+    rb_define_const(mPsych, "BACKEND", rb_obj_freeze(rb_usascii_str_new2("libfyaml")));
 #else
-    rb_define_const(mPsych, "BACKEND", rb_usascii_str_new2("libyaml"));
+    rb_define_const(mPsych, "BACKEND", rb_obj_freeze(rb_usascii_str_new2("libyaml")));
 #endif
 
     Init_psych_parser();

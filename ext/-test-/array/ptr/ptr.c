@@ -11,6 +11,9 @@ ary_ptr_first(VALUE klass, VALUE ary)
 void
 Init_ptr(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE mBug = rb_define_module("Bug");
     VALUE klass = rb_define_class_under(mBug, "Array", rb_cObject);
     rb_define_singleton_method(klass, "__ptr_first__", ary_ptr_first, 1);

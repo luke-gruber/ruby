@@ -43,6 +43,9 @@ extra_args_name(VALUE self)
 void
 Init_funcall(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE cTestFuncall = rb_path2class("TestFuncall");
     VALUE cRelay = rb_define_module_under(cTestFuncall, "Relay");
 

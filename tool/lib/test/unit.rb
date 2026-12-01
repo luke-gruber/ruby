@@ -1337,7 +1337,8 @@ module Test
 
     module ExcludesOption # :nodoc: all
       class ExcludedMethods < Struct.new(:excludes)
-        def exclude(name, reason)
+        def exclude(name, reason, subclasses: false)
+          return if @from_superclass && !subclasses
           excludes[name] = reason
         end
 
@@ -1360,18 +1361,22 @@ module Test
           end
         end
 
-        def self.load(dirs, name)
-          return unless dirs and name
+        def self.load(dirs, klass)
+          return unless dirs and klass.name
           instance = nil
-          dirs.each do |dir|
-            path = File.join(dir, name.gsub(/::/, '/') + ".rb")
-            begin
-              src = File.read(path)
-            rescue Errno::ENOENT
-              nil
-            else
-              instance ||= new({})
-              instance.instance_eval(src, path)
+          klass.ancestors.each do |mod|
+            next unless Class === mod and name = mod.name
+            dirs.each do |dir|
+              path = File.join(dir, name.gsub(/::/, '/') + ".rb")
+              begin
+                src = File.read(path)
+              rescue Errno::ENOENT
+                nil
+              else
+                instance ||= new({})
+                instance.instance_variable_set(:@from_superclass, !mod.equal?(klass))
+                instance.instance_eval(src, path)
+              end
             end
           end
           instance
@@ -1396,7 +1401,7 @@ module Test
       end
 
       def _apply_excludes(suite)
-        if ex = ExcludedMethods.load(@options[:excludes], suite.name)
+        if ex = ExcludedMethods.load(@options[:excludes], suite)
           ex.exclude_from(suite)
         end
         super

@@ -271,6 +271,9 @@ scan_args_n_lead_opt_hash(int argc, VALUE *argv, VALUE self)
 void
 Init_scan_args(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     VALUE module = rb_define_module("Bug");
     module = rb_define_module_under(module, "ScanArgs");
     rb_define_singleton_method(module, "lead", scan_args_lead, -1);

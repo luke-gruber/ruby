@@ -14,21 +14,24 @@
 
 module OpenSSL
   class Cipher
+    shareable = defined?(Ractor.make_shareable) ?
+      ->(pr) { Ractor.make_shareable(pr) } : ->(pr) { pr }
+
     %w(AES CAST5 BF DES IDEA RC2 RC4 RC5).each{|name|
       klass = Class.new(Cipher){
-        define_method(:initialize){|*args|
+        define_method(:initialize, &shareable.(proc{|*args|
           cipher_name = args.inject(name){|n, arg| "#{n}-#{arg}" }
           super(cipher_name.downcase)
-        }
+        }))
       }
       const_set(name, klass)
     }
 
     %w(128 192 256).each{|keylen|
       klass = Class.new(Cipher){
-        define_method(:initialize){|mode = "CBC"|
+        define_method(:initialize, &shareable.(proc{|mode = "CBC"|
           super("aes-#{keylen}-#{mode}".downcase)
-        }
+        }))
       }
       const_set("AES#{keylen}", klass)
     }

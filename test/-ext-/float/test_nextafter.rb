@@ -32,7 +32,7 @@ class TestFloatExt < Test::Unit::TestCase
       tag = n2.infinite? ? "ruby" : "other"
       test_name = "test_nextafter_#{test_number}_#{tag}_#{n1}_#{n2}"
       test_number += 1
-      define_method(test_name) {
+      define_method(test_name, &Ractor.make_shareable(proc {
         v1 = Bug::Float.missing_nextafter(n1, n2)
         v2 = Bug::Float.system_nextafter(n1, n2)
         assert_kind_of(Float, v1)
@@ -58,7 +58,7 @@ class TestFloatExt < Test::Unit::TestCase
             end
           end
         end
-      }
+      }))
     }
   }
 

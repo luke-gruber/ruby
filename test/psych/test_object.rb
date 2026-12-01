@@ -21,6 +21,12 @@ module Psych
   end
 
   class TestObject < TestCase
+    # yaml_tag registrations are Ractor-local.
+    def setup
+      super
+      Tagged.yaml_tag '!foo'
+    end
+
     def test_dump_with_tag
       tag = Tagged.new
       assert_match('foo', Psych.dump(tag))

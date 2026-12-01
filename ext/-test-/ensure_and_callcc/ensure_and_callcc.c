@@ -50,6 +50,9 @@ reset(VALUE self)
 void
 Init_ensure_and_callcc(void)
 {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+    rb_ext_ractor_safe(true);
+#endif
     rb_mEnsureAndCallcc = rb_define_module("EnsureAndCallcc");
     rb_iv_set(rb_mEnsureAndCallcc, "@ensure_called", INT2FIX(0));
     rb_define_singleton_method(rb_mEnsureAndCallcc, "reset", reset, 0);

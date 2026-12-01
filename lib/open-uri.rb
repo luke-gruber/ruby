@@ -115,7 +115,7 @@ module OpenURI
     :encoding => nil,
     :max_redirects => 64,
     :request_specific_fields => nil,
-  }
+  }.freeze
 
   def OpenURI.check_options(options) # :nodoc:
     options.each {|k, v|

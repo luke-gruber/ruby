@@ -13,7 +13,7 @@ module Psych
     # This class walks a YAML AST, converting each node to Ruby
     class ToRuby < Psych::Visitors::Visitor
       unless RUBY_VERSION < "3.2"
-        DATA_INITIALIZE = Data.instance_method(:initialize)
+        DATA_INITIALIZE = Data.instance_method(:initialize).freeze
       end
 
       def self.create(symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true)

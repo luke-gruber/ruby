@@ -164,7 +164,7 @@ module URI
       escaped ? RFC2396_PARSER.unescape(str, escaped) : RFC2396_PARSER.unescape(str)
     end
 
-    @@to_s = Kernel.instance_method(:to_s)
+    @@to_s = Kernel.instance_method(:to_s).freeze
     if @@to_s.respond_to?(:bind_call)
       def inspect
         @@to_s.bind_call(self)

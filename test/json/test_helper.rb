@@ -57,6 +57,17 @@ if ENV["JSON_COMPACT"]
   end
 end
 
+module JSONTestSupport
+  # Test methods defined from a block may run in a non-main Ractor.
+  def self.shareable_proc(block)
+    defined?(Ractor.make_shareable) ? Ractor.make_shareable(block) : block
+  end
+
+  def self.main_ractor?
+    !defined?(Ractor.main) || Ractor.current == Ractor.main
+  end
+end
+
 unless defined?(Test::Unit::CoreAssertions)
   require "core_assertions"
   Test::Unit::TestCase.include Test::Unit::CoreAssertions

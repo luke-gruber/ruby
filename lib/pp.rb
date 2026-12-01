@@ -585,7 +585,7 @@ class File < IO # :nodoc:
           q.text "uid="; q.pp self.uid
           begin
             pw = Etc.getpwuid(self.uid)
-          rescue ArgumentError
+          rescue ArgumentError, Ractor::UnsafeError
           end
           if pw
             q.breakable; q.text "(#{pw.name})"
@@ -596,7 +596,7 @@ class File < IO # :nodoc:
           q.text "gid="; q.pp self.gid
           begin
             gr = Etc.getgrgid(self.gid)
-          rescue ArgumentError
+          rescue ArgumentError, Ractor::UnsafeError
           end
           if gr
             q.breakable; q.text "(#{gr.name})"

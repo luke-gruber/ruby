@@ -42,7 +42,7 @@ module TestDigestRactor
     DATA = {
       Data1 => "900150983cd24fb0d6963f7d28e17f72",
       Data2 => "8215ef0796a20bcaaae116d3876c664a",
-    }
+    }.freeze
   end if defined?(Digest::MD5)
 
   class TestSHA1Ractor < Test::Unit::TestCase
@@ -52,7 +52,7 @@ module TestDigestRactor
     DATA = {
       Data1 => "a9993e364706816aba3e25717850c26c9cd0d89d",
       Data2 => "84983e441c3bd26ebaae4aa1f95129e5e54670f1",
-    }
+    }.freeze
   end if defined?(Digest::SHA1)
 
   class TestSHA256Ractor < Test::Unit::TestCase
@@ -62,7 +62,7 @@ module TestDigestRactor
     DATA = {
       Data1 => "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
       Data2 => "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
-    }
+    }.freeze
   end if defined?(Digest::SHA256)
 
   class TestSHA384Ractor < Test::Unit::TestCase
@@ -74,7 +74,7 @@ module TestDigestRactor
                "8086072ba1e7cc2358baeca134c825a7",
       Data2 => "3391fdddfc8dc7393707a65b1b4709397cf8b1d162af05abfe8f450de5f36bc6"\
                "b0455a8520bc4e6f5fe95b1fe3c8452b",
-    }
+    }.freeze
   end if defined?(Digest::SHA384)
 
   class TestSHA512Ractor < Test::Unit::TestCase
@@ -86,7 +86,7 @@ module TestDigestRactor
                "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
       Data2 => "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c335"\
                "96fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445",
-    }
+    }.freeze
   end if defined?(Digest::SHA512)
 
   class TestRMD160Ractor < Test::Unit::TestCase
@@ -96,6 +96,6 @@ module TestDigestRactor
     DATA = {
       Data1 => "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc",
       Data2 => "12a053384a9c0c88e405a06c27dcf49ada62eb2b",
-    }
+    }.freeze
   end if defined?(Digest::RMD160)
 end if defined?(Ractor)
