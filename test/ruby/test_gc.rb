@@ -1827,6 +1827,44 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
+  # An overwritten shref that cannot be tombstoned (frozen) is kept whole, so an
+  # overwritten, tombstoneable shref it references must not be tombstoned under it,
+  # whichever of the two comes first in the heap.
+  def test_local_major_gc_keeps_shref_reachable_from_kept_whole_shref
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY')
+      class C; class << self; attr_accessor :kept, :inner; end; end
+      r = Ractor.new { Ractor.receive }
+      kept = ObjectSpace::WeakMap.new
+      n = 1000
+      GC.disable
+      n.times do |i|
+        if i.even?
+          inner = [+"inner#{i}"]
+          outer = [inner].freeze
+        else
+          outer = [nil]
+          inner = [+"inner#{i}"]
+          outer[0] = inner
+          outer.freeze
+        end
+        kept[outer] = i
+        C.kept = outer
+        C.inner = inner
+      end
+      C.kept = nil
+      C.inner = nil
+
+      GC.start(global: false)
+      GC.start(global: false)
+      assert_equal n, kept.size
+      kept.each do |outer, i|
+        assert_equal ["inner#{i}"], outer[0]
+      end
+      r.send(:done)
+    RUBY
+  end
+
   # Another Ractor's read of an unshareable class ivar loads the value before checking its
   # flags; an overwrite plus local GC in between must leave the slot readable.
   def test_local_gc_racing_unshareable_class_ivar_reader
