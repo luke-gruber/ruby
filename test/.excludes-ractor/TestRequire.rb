@@ -1,6 +1,7 @@
 exclude(:test_load, "Tempfile")
 exclude(:test_load_error_path, "Tempfile")
 exclude(:test_load_into_module, "Tempfile")
+exclude(:test_load_ospath, "assert_warn across Ractors")
 exclude(:test_load_scope, "Tempfile")
 exclude(:test_loaded_features_encoding, "gvars")
 exclude(:test_loading_fifo_fd_leak, "Tempfile")
